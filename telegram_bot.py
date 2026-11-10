@@ -97,7 +97,8 @@ class TelegramBot:
         """Sends an unauthorized access message to the user and logs the attempt."""
         if update.message:
             await update.message.reply_text("🚫 Unauthorized access. This bot is restricted to its owner.")
-        logger.warning(f"Unauthorized access attempt by user ID: {update.effective_user.id}")
+        _uid = update.effective_user.id if update.effective_user else "unknown"
+        logger.warning(f"Unauthorized access attempt by user ID: {_uid}")
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handles the /start command. Greets the user and explains available commands."""
@@ -125,10 +126,10 @@ class TelegramBot:
 
         try:
             ticker = self.binance_api.get_symbol_ticker(symbol)
-            if ticker and "price" in ticker:
-                await update.message.reply_text(f"Precio actual de {symbol}: {ticker['price']} USDT")
-            else:
+            if not ticker or "price" not in ticker:
                 await update.message.reply_text(f"No encontré la moneda {symbol}.")
+                return
+            await update.message.reply_text(f"Precio actual de {symbol}: {ticker['price']} USDT")
         except Exception as e:
             await update.message.reply_text(f"Error al obtener precio de {symbol}: {e}")
 
@@ -184,12 +185,19 @@ class TelegramBot:
                 quantity=quantity
             )
 
-            # Confirmar al usuario
+            if not order:
+                await update.message.reply_text("⚠️ Error al ejecutar la compra: respuesta vacía de Binance.")
+                return
+            _fills = order.get("fills") if isinstance(order, dict) else None
+            if _fills:
+                _price = _fills[0].get("price", "-") if isinstance(_fills[0], dict) else "-"
+            else:
+                _price = order.get("price", "-") if isinstance(order, dict) else "-"
             await update.message.reply_text(
                 f"✅ Orden de compra ejecutada:\n"
                 f"Símbolo: {symbol}\n"
                 f"Cantidad: {quantity}\n"
-                f"Precio: {order['fills'][0]['price']}"
+                f"Precio: {_price}"
             )
         except Exception as e:
             await update.message.reply_text(f"⚠️ Error al ejecutar la compra: {e}")
@@ -218,12 +226,19 @@ class TelegramBot:
                 quantity=quantity
             )
 
-            # Confirmar al usuario
+            if not order:
+                await update.message.reply_text("⚠️ Error al ejecutar la venta: respuesta vacía de Binance.")
+                return
+            _fills = order.get("fills") if isinstance(order, dict) else None
+            if _fills:
+                _price = _fills[0].get("price", "-") if isinstance(_fills[0], dict) else "-"
+            else:
+                _price = order.get("price", "-") if isinstance(order, dict) else "-"
             await update.message.reply_text(
                 f"✅ Orden de venta ejecutada:\n"
                 f"Símbolo: {symbol}\n"
                 f"Cantidad: {quantity}\n"
-                f"Precio: {order['fills'][0]['price']}"
+                f"Precio: {_price}"
             )
         except Exception as e:
             await update.message.reply_text(f"⚠️ Error al ejecutar la venta: {e}")
@@ -245,7 +260,10 @@ class TelegramBot:
         for symbol in symbols:
             try:
                 ticker = self.binance_api.get_symbol_ticker(symbol)
-                message += f"{symbol}: {ticker['price']} USDT\n"
+                if not ticker or "price" not in ticker:
+                    message += f"{symbol}: ❌ No disponible\n"
+                else:
+                    message += f"{symbol}: {ticker['price']} USDT\n"
             except Exception:
                 message += f"{symbol}: ❌ No disponible\n"
 
@@ -349,9 +367,9 @@ class TelegramBot:
                     msg += result_text + "\n"
                     market_data_futures.append(result_data)
 
-                    if result_data["signal"] in ["BUY ✅", "SELL ❌"]:
+                    if result_data.get("signal") in ["BUY ✅", "SELL ❌"]:
                         plot_candles(df_1h, symbol,
-                                    signal=result_data["signal"],
+                                    signal=result_data.get("signal"),
                                     stop_loss=result_data.get("stop_loss"),
                                     take_profit=result_data.get("take_profit"))
                         plt.savefig("chart.png")
@@ -370,13 +388,13 @@ class TelegramBot:
         msg += "\n🤖 Resumen explicativo de JARVIS:\n"
         for data in market_data_futures:
             msg += (
-                f"- {data['symbol']} (Futures):\n"
-                f"   • Precio: {data['price']} USDT\n"
-                f"   • RSI15m: {data['RSI_15m']} | RSI1h: {data['RSI_1h']} | RSI4h: {data['RSI_4h']}\n"
-                f"   • EMA50: {data['EMA50']} | EMA200: {data['EMA200']}\n"
+                f"- {data.get('symbol','-')} (Futures):\n"
+                f"   • Precio: {data.get('price','-')} USDT\n"
+                f"   • RSI15m: {data.get('RSI_15m','-')} | RSI1h: {data.get('RSI_1h','-')} | RSI4h: {data.get('RSI_4h','-')}\n"
+                f"   • EMA50: {data.get('EMA50','-')} | EMA200: {data.get('EMA200','-')}\n"
                 f"   • Volumen promedio: -\n"
                 f"   • ATR: - → estabilidad\n"
-                f"   • Señal: {data['signal']}\n\n"
+                f"   • Señal: {data.get('signal','-')}\n\n"
             )
 
         # Mostrar oportunidades de compra
@@ -394,11 +412,11 @@ class TelegramBot:
 
         for data in market_data_spot:
             explanation += (
-                f"- {data['symbol']} (Spot):\n"
-                f"   • Precio: {data['price']} USDT\n"
-                f"   • RSI1h: {data['RSI_1h']} | RSI4h: {data['RSI_4h']}\n"
+                f"- {data.get('symbol','-')} (Spot):\n"
+                f"   • Precio: {data.get('price','-')} USDT\n"
+                f"   • RSI1h: {data.get('RSI_1h','-')} | RSI4h: {data.get('RSI_4h','-')}\n"
                 f"   • EMA50: {data.get('EMA50','-')} | EMA200: {data.get('EMA200','-')}\n"
-                f"   • Señal: {data['signal']}\n\n"
+                f"   • Señal: {data.get('signal','-')}\n\n"
             )
 
         for data in market_data_futures:
@@ -408,13 +426,13 @@ class TelegramBot:
             vol_text = vol if vol is not None else "-"
 
             explanation += (
-                f"- {data['symbol']} (Futures):\n"
-                f"   • Precio: {data['price']} USDT\n"
-                f"   • RSI15m: {data['RSI_15m']} | RSI1h: {data['RSI_1h']} | RSI4h: {data['RSI_4h']}\n"
+                f"- {data.get('symbol','-')} (Futures):\n"
+                f"   • Precio: {data.get('price','-')} USDT\n"
+                f"   • RSI15m: {data.get('RSI_15m','-')} | RSI1h: {data.get('RSI_1h','-')} | RSI4h: {data.get('RSI_4h','-')}\n"
                 f"   • EMA50: {data.get('EMA50','-')} | EMA200: {data.get('EMA200','-')}\n"
                 f"   • Volumen promedio: {vol_text}\n"
                 f"   • ATR: {atr if atr is not None else '-'} → {atr_text}\n"
-                f"   • Señal: {data['signal']}\n\n"
+                f"   • Señal: {data.get('signal','-')}\n\n"
             )
 
         # 👉 Enviar reporte corto (Spot + Futures + Entradas confirmadas)
