@@ -349,12 +349,6 @@ class TelegramBot:
                 raw_1h  = self.binance_api.get_historical_data(symbol, interval="1h",  market="futures", limit=300)
                 raw_4h  = self.binance_api.get_historical_data(symbol, interval="4h",  market="futures", limit=300)
 
-                # TEMP DEBUG for GOOGLUSDT
-                if symbol == "GOOGLUSDT":
-                    logger.warning(f"[DEBUG] {symbol} raw_15m: {'DataFrame' if raw_15m is not None and not raw_15m.empty else 'None/empty'} (type={type(raw_15m).__name__})")
-                    logger.warning(f"[DEBUG] {symbol} raw_1h: {'DataFrame' if raw_1h is not None and not raw_1h.empty else 'None/empty'} (type={type(raw_1h).__name__})")
-                    logger.warning(f"[DEBUG] {symbol} raw_4h: {'DataFrame' if raw_4h is not None and not raw_4h.empty else 'None/empty'} (type={type(raw_4h).__name__})")
-
                 if raw_15m is not None and raw_1h is not None and raw_4h is not None:
                     df_15m = pd.DataFrame(raw_15m)
                     df_1h  = pd.DataFrame(raw_1h)
@@ -388,8 +382,6 @@ class TelegramBot:
                 else:
                     msg += f"{symbol}: Error al obtener datos\n"
             except Exception as e:
-                if symbol == "GOOGLUSDT":
-                    logger.error(f"[DEBUG] {symbol} EXCEPTION: type={type(e).__name__}, msg={e}")
                 msg += f"{symbol}: Error ({e})\n"
 
         # 👇 Aquí, justo después del bucle, insertas el resumen explicativo
