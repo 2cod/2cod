@@ -291,8 +291,8 @@ class TelegramBot:
         msg += "--- Criptomonedas (Spot) ---\n"
         for symbol in set(symbols_spot):
             try:
-                raw_1h = self.binance_api.get_historical_data(symbol, interval="1h", market="spot", limit=100)
-                raw_4h = self.binance_api.get_historical_data(symbol, interval="4h", market="spot", limit=100)
+                raw_1h = self.binance_api.get_historical_data(symbol, interval="1h", market="spot", limit=300)
+                raw_4h = self.binance_api.get_historical_data(symbol, interval="4h", market="spot", limit=300)
 
                 # Crear DataFrames con columnas explícitas (Spot devuelve 12 campos OHLCV)
                 columns_binance = [
