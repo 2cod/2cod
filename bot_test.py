@@ -56,7 +56,7 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # 📊 Nuevo comando de reporte de mercado
 async def market(update: Update, context: ContextTypes.DEFAULT_TYPE):
     symbols_spot = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "SOLUSDT", "DOGEUSDT", "DOTUSDT", "MATICUSDT", "LTCUSDT"]
-    symbols_futures = ["AAPLUSDT", "TSLAUSDT", "AMZNUSDT", "MSFTUSDT", "GOOGUSDT", "NFLXUSDT", "METAUSDT", "NVDAUSDT"]
+    symbols_futures = ["AAPLUSDT", "TSLAUSDT", "AMZNUSDT", "MSFTUSDT", "GOOGLUSDT", "NFLXUSDT", "METAUSDT", "NVDAUSDT"]
 
     msg = "📊 Reporte de mercado:\n\n"
 
