@@ -367,16 +367,6 @@ class TelegramBot:
                     msg += result_text + "\n"
                     market_data_futures.append(result_data)
 
-                    if result_data.get("signal") in ["BUY ✅", "SELL ❌"]:
-                        plot_candles(df_1h, symbol,
-                                    signal=result_data.get("signal"),
-                                    stop_loss=result_data.get("stop_loss"),
-                                    take_profit=result_data.get("take_profit"))
-                        plt.savefig("chart.png")
-                        plt.close()
-                        with open("chart.png", "rb") as photo:
-                            await update.message.reply_photo(photo)
-
                     if "BUY ✅" in result_text:
                         buy_candidates.append(result_text)
                 else:
