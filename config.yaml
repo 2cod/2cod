@@ -1,0 +1,60 @@
+# Binance Telegram Bot Configuration
+# All values can be overridden by environment variables
+
+binance:
+  api_key: ""  # Set via API_KEY env var
+  api_secret: ""  # Set via API_SECRET env var
+  default_candle_limit: 300
+  spot_candle_limit: 300
+  futures_candle_limit: 300
+  spot_markets:
+    - "BTCUSDT"
+    - "ETHUSDT"
+    - "BNBUSDT"
+    - "XRPUSDT"
+    - "ADAUSDT"
+    - "SOLUSDT"
+    - "DOGEUSDT"
+    - "DOTUSDT"
+    - "MATICUSDT"
+    - "LTCUSDT"
+  futures_markets:
+    - "AAPLUSDT"
+    - "TSLAUSDT"
+    - "AMZNUSDT"
+    - "MSFTUSDT"
+    - "GOOGLUSDT"
+    - "METAUSDT"
+    - "NFLXUSDT"
+    - "NVDAUSDT"
+    - "BABAUSDT"
+    - "ORCLUSDT"
+
+telegram:
+  bot_token: ""  # Set via TELEGRAM_TOKEN env var
+  admin_id: 0  # Set via TELEGRAM_ADMIN_ID env var
+  max_message_len: 4000
+  parse_mode: "HTML"
+
+indicators:
+  rsi_period: 14
+  ema_fast: 50
+  ema_slow: 200
+  rsi_buy_threshold_1h: 40
+  rsi_buy_threshold_4h: 60
+  rsi_sell_threshold_1h: 65
+  rsi_sell_threshold_4h: 60
+
+risk:
+  stop_loss_pct: 0.02
+  take_profit_pct: 0.04
+
+data_quality:
+  use_closed_candles_only: true
+  min_candles_for_ema50: 50
+  min_candles_for_ema200: 200
+  min_candles_for_rsi: 14
+
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"

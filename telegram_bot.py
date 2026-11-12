@@ -4,7 +4,7 @@ import subprocess
 import logging
 from typing import List, Optional
 from decimal import Decimal
-import pandas as pd     # necesario para RSI y EMA
+import pandas as pd
 
 # telegram bot library
 from telegram import Update
@@ -14,41 +14,16 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 import config
 from binance_api import BinanceAPI
 from kronos import kronos_small
-from kronos.kronos_small import plot_candles
 import matplotlib.pyplot as plt
 
-# 👉 Aquí agregas las funciones auxiliares
-def calculate_rsi(df, period= 14):
-    delta = df["close"].diff()
-    gain = delta.where(delta > 0, 0)
-    loss = -delta.where(delta < 0, 0)
-
-    avg_gain = gain.rolling(period).mean()
-    avg_loss = loss.rolling(period).mean()
-
-    rs = avg_gain / avg_loss
-    rsi = 100 - (100 / (1 + rs))
-    return rsi
-
-def calculate_ema(df, span):
-    return df["close"].ewm(span=span, adjust=False).mean()
-
-# 👉 Nueva función auxiliar para Spot
-def to_dicts(raw):
-    return [
-        {
-            "timestamp": r[0], "open": r[1], "high": r[2], "low": r[3],
-            "close": r[4], "volume": r[5], "close_time": r[6],
-            "quote_asset_volume": r[7], "trades": r[8],
-            "taker_buy_base": r[9], "taker_buy_quote": r[10], "ignore": r[11]
-        }
-        for r in raw
-    ] if raw else []
-
 # Configure logging
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
-                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=config.LOG_LEVEL, format=config.LOG_FORMAT)
 logger = logging.getLogger(__name__)
+
+# Signal constants
+SIGNAL_BUY = "BUY ✅"
+SIGNAL_SELL = "SELL ❌"
+SIGNAL_HOLD = "⚠️ Observación"
 
 class TelegramBot:
     """
@@ -63,19 +38,14 @@ class TelegramBot:
         Raises ValueError if Telegram bot token or admin ID are not configured.
         """
         if not config.TELEGRAM_TOKEN:
-            raise ValueError("Telegram bot token (TELEGRAM_BOT_TOKEN) must be set in config.")
-        if not config.TELEGRAM_ADMIN_ID:
+            raise ValueError("Telegram bot token (TELEGRAM_TOKEN) must be set in config.")
+        if config.TELEGRAM_ADMIN_ID <= 0:
             raise ValueError("Telegram admin ID (TELEGRAM_ADMIN_ID) must be set in config for security.")
 
         self.binance_api = BinanceAPI()
-        # Ensure admin ID is an integer for direct comparison
-        try:
-            self.admin_id = int(config.TELEGRAM_ADMIN_ID)
-        except ValueError:
-            raise ValueError("TELEGRAM_ADMIN_ID must be a valid integer representing the Telegram user ID.")
+        self.admin_id = config.TELEGRAM_ADMIN_ID
 
-        self.application=Application.builder().token(config.TELEGRAM_TOKEN).build()  
-        # Registro de comandos
+        self.application = Application.builder().token(config.TELEGRAM_TOKEN).build()
         self.application.add_handler(CommandHandler("start", self.start))
         self.application.add_handler(CommandHandler("balance", self.balance))
         self.application.add_handler(CommandHandler("invest", self.invest))
