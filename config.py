@@ -151,7 +151,7 @@ settings = load_settings()
 API_KEY = settings.binance.api_key
 API_SECRET = settings.binance.api_secret
 TELEGRAM_TOKEN = settings.telegram.bot_token
-TELEGRAM_ADMIN_ID = str(settings.telegram.admin_id)
+TELEGRAM_ADMIN_ID = settings.telegram.admin_id
 
 DEFAULT_CANDLE_LIMIT = settings.binance.default_candle_limit
 SPOT_CANDLE_LIMIT = settings.binance.spot_candle_limit
