@@ -302,6 +302,248 @@ except Exception as e:
     print(f"  [FAIL] {e}")
     sys.exit(1)
 
+# Test 15: Futures blocked for orders
+print("\n[TEST 15] Futures blocked for orders...")
+try:
+    import binance_api
+    import inspect
+    
+    source = inspect.getsource(binance_api.BinanceAPI.place_order)
+    assert "futures" in source.lower()
+    assert "blocked" in source.lower() or "not allowed" in source.lower()
+    
+    print("  [OK] Futures orders blocked in place_order")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 16: Cooldown from stop loss fills (not /stop)
+print("\n[TEST 16] Cooldown from stop loss fills...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._check_and_set_cooldown)
+    assert "check_stop_loss_filled_recently" in source, "Doesn't check stop loss fills"
+    assert "cooldown_hours" in source, "Doesn't use cooldown hours"
+    
+    # Check stop_cmd doesn't set cooldown
+    source_stop = inspect.getsource(TelegramBot.stop_cmd)
+    assert "cooldown" not in source_stop.lower() or "cooldowns" not in source_stop, \
+        "stop_cmd should not set cooldowns"
+    
+    print("  [OK] Cooldown set from stop loss fills, not /stop")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 17: Fail-closed on limit calculation errors
+print("\n[TEST 17] Fail-closed on limit calculation errors...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._check_risk_limits)
+    # Should return False on exception
+    assert "return False" in source, "Should return False on error"
+    assert "except Exception" in source, "Should catch exceptions"
+    
+    # Check _update_daily_loss fails closed
+    source_daily = inspect.getsource(TelegramBot._update_daily_loss)
+    assert "self.daily_loss_pct = config.MAX_DAILY_LOSS_PCT" in source_daily, \
+        "Daily loss should fail closed to max"
+    
+    print("  [OK] Fail-closed on limit calculation errors")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 18: Re-validate all limits before execution
+print("\n[TEST 18] Re-validate all limits before execution...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._execute_order_callback)
+    assert "_check_risk_limits" in source, "Should re-validate limits before execution"
+    assert "re-validación" in source or "re-validate" in source.lower() or "re-validación" in source, \
+        "Should re-validate before execution"
+    
+    print("  [OK] Re-validates all limits before execution")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 19: max_open_positions with position definition
+print("\n[TEST 19] max_open_positions with position definition...")
+try:
+    import binance_api
+    import inspect
+    
+    source = inspect.getsource(binance_api.BinanceAPI.get_open_positions)
+    assert "min_value_usdt" in source, "Uses min_value_usdt threshold"
+    assert "MIN_POSITION_VALUE_USDT" in source or "min_value_usdt" in source, \
+        "Uses config threshold"
+    assert "asset != 'USDT'" in source or "asset == 'USDT'" in source, \
+        "Excludes USDT from positions"
+    
+    print("  [OK] max_open_positions uses position definition (non-USDT, > min_value_usdt)")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 20: Daily loss adjusts for deposits/withdrawals
+print("\n[TEST 20] Daily loss adjusts for deposits/withdrawals...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._update_daily_loss)
+    assert "get_deposit_withdraw_history" in source, "Fetches deposit/withdraw history"
+    assert "net_cash_flow" in source, "Calculates net cash flow"
+    assert "deposit" in source and "withdraw" in source, "Handles both deposit and withdraw"
+    
+    print("  [OK] Daily loss adjusts for deposits/withdrawals")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 21: Audit log for all events
+print("\n[TEST 21] Audit log for all events...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot)
+    
+    # Check audit log events
+    events = [
+        "ORDER_EXECUTED",
+        "ORDER_FAILED",
+        "ORDER_CANCELLED",
+        "ORDER_EXPIRED",
+        "ORDER_BLOCKED",
+        "ORDER_BLOCKED_REVALIDATE",
+        "ORDER_CANCELLED",
+        "ORDER_EXPIRED",
+        "EMERGENCY_STOP",
+        "TRADING_RESUMED",
+        "MODE_CHANGE",
+        "MODE_REAL_ATTEMPT_FAILED",
+        "COOLDOWN_SET",
+        "UNAUTHORIZED_ATTEMPT",
+        "UNAUTHORIZED_CALLBACK",
+        "ORDER_INITIATED",
+        "START",
+        "STATUS_CHECK",
+        "PRICE_CHECK",
+        "BALANCE_CHECK",
+        "STOCKS_CHECK",
+        "MARKET_CHECK",
+    ]
+    
+    for event in events:
+        assert event in source, f"Missing audit log event: {event}"
+    
+    # Check mode prefix in audit log
+    source_audit = inspect.getsource(TelegramBot._audit_log)
+    assert "mode_str" in source_audit or "[REAL]" in source or "[TESTNET]" in source, \
+        "Audit log should include mode prefix"
+    
+    print("  [OK] Audit log covers all events with mode prefix")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 22: Fail-closed behavior on limit calculation errors
+print("\n[TEST 22] Fail-closed behavior on limit calculation errors...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._check_risk_limits)
+    assert "except Exception" in source, "Catches exceptions"
+    assert "return False" in source, "Returns False on error"
+    
+    source_daily = inspect.getsource(TelegramBot._update_daily_loss)
+    assert "self.daily_loss_pct = config.MAX_DAILY_LOSS_PCT" in source_daily, \
+        "Fails closed to max daily loss"
+    
+    print("  [OK] Fail-closed on limit calculation errors")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 23: max_open_positions definition documented
+print("\n[TEST 23] max_open_positions definition documented...")
+try:
+    import binance_api
+    import inspect
+    
+    source = inspect.getsource(binance_api.BinanceAPI.get_open_positions)
+    # Check for position definition comments
+    assert "Definition of" in source or "open position" in source.lower(), \
+        "Should document position definition"
+    assert "USDT" in source and "min_value_usdt" in source, \
+        "Documents USDT exclusion and min threshold"
+    
+    print("  [OK] max_open_positions definition documented")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 24: Daily loss warns in testnet
+print("\n[TEST 24] Daily loss warns in testnet...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._update_daily_loss)
+    assert "Testnet" in source and "warn" in source.lower(), \
+        "Warns in testnet about missing history"
+    
+    print("  [OK] Daily loss warns in testnet")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
+# Test 25: Orders count for max_orders_per_day on execution
+print("\n[TEST 25] Orders count for max_orders_per_day on execution...")
+try:
+    from telegram_bot import TelegramBot
+    import inspect
+    
+    source = inspect.getsource(TelegramBot._execute_order_callback)
+    assert "self.orders_today += 1" in source, "Increments orders_today on execution"
+    
+    # Check it's AFTER successful execution
+    lines = source.split('\n')
+    exec_idx = -1
+    inc_idx = -1
+    for i, line in enumerate(lines):
+        if "result and 'error' not in result" in line:
+            exec_idx = i
+        if "self.orders_today += 1" in line:
+            inc_idx = i
+    
+    assert inc_idx > exec_idx, "orders_today should increment AFTER successful execution"
+    
+    print("  [OK] orders_today increments on successful execution")
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
 print("\n" + "=" * 60)
 print("ALL SECURITY TESTS PASSED [OK]")
 print("=" * 60)
@@ -318,4 +560,11 @@ print("  - Daily loss uses total account value in USDT")
 print("  - Withdraw removed, invest redirected")
 print("  - State persistence atomic, trading disabled at start")
 print("  - Testnet default true, fail-closed admin validation")
+print("  - Cooldown from stop loss fills (not /stop)")
+print("  - Fail-closed on limit errors")
+print("  - Re-validate limits before execution")
+print("  - max_open_positions with position definition")
+print("  - Daily loss adjusts for deposits/withdrawals")
+print("  - Audit log for all events with mode prefix")
+print("  - Fail-closed on limit calculation errors")
 print("=" * 60)

@@ -54,6 +54,7 @@ risk:
   max_orders_per_day: 10
   max_daily_loss_pct: 5.0
   cooldown_hours_after_stop: 4
+  min_position_value_usdt: 10.0  # Valor mínimo en USDT para considerar posición abierta
 
 data_quality:
   use_closed_candles_only: true

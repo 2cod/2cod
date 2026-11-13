@@ -9,7 +9,6 @@ from typing import List, Optional, Dict, Any, Callable, Tuple
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-import pandas as pd
 
 # telegram bot library
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -49,11 +48,14 @@ def admin_only(handler: Callable) -> Callable:
     async def wrapper(self: 'TelegramBot', update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user_id = update.effective_user.id if update.effective_user else None
         if user_id != self.admin_id:
-            logger.warning(f"Acceso denegado: user={user_id} cmd={getattr(update.message, 'text', getattr(update.callback_query, 'data', 'callback'))}")
+            mode_str = "[REAL]" if self.mode_real else "[TESTNET]"
+            logger.warning(f"{mode_str} Acceso denegado: user={user_id} cmd={getattr(update.message, 'text', getattr(update.callback_query, 'data', 'callback'))}")
             if update.message:
                 await update.message.reply_text("🚫 Acceso denegado. Solo el administrador puede usar este bot.")
             elif update.callback_query:
                 await update.callback_query.answer("🚫 Acceso denegado", show_alert=True)
+            # Audit log unauthorized attempt
+            self._audit_log("UNAUTHORIZED_ATTEMPT", "", "", 0, "REJECTED", f"user={user_id}")
             return
         return await handler(self, update, context)
     return wrapper
@@ -183,11 +185,17 @@ class TelegramBot:
     
     def _audit_log(self, action: str, symbol: str, side: str, quantity: float, 
                    result: str, error: str = "") -> None:
-        """Log audit entry without secrets."""
+        """Log audit entry without secrets, with mode prefix."""
+        mode_str = "[REAL]" if self.mode_real else "[TESTNET]"
         audit_logger.info(
-            f"action={action} symbol={symbol} side={side} qty={quantity} "
+            f"{mode_str} action={action} symbol={symbol} side={side} qty={quantity} "
             f"result={result} error={error or 'none'} user={self.admin_id}"
         )
+    
+    def _audit_log_event(self, event: str, details: str = "") -> None:
+        """Log general audit event with mode prefix."""
+        mode_str = "[REAL]" if self.mode_real else "[TESTNET]"
+        audit_logger.info(f"[EVENT] {mode_str} {event} {details}".strip())
 
     # ==================== ADMIN CHECK ====================
     
@@ -201,18 +209,7 @@ class TelegramBot:
             await update.callback_query.answer("🚫 Acceso denegado", show_alert=True)
         _uid = update.effective_user.id if update.effective_user else "unknown"
         logger.warning(f"Unauthorized access attempt by user ID: {_uid}")
-
-    # ==================== DECORATOR HELPER ====================
-    
-    def _require_admin_and_trading(self, handler):
-        """Decorator that checks admin + trading enabled."""
-        @admin_only
-        async def wrapper(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-            if not self.trading_enabled:
-                await update.message.reply_text("🛑 Trading desactivado. Envía /reanudar para activar.")
-                return
-            return await handler(self, update, context)
-        return wrapper
+        self._audit_log("UNAUTHORIZED_ATTEMPT", "", "", 0, "REJECTED", f"user={_uid}")
 
     # ==================== CORE COMMANDS ====================
     
@@ -241,6 +238,7 @@ class TelegramBot:
                 "⚠️ Solo el administrador puede operar. Trading inicia DESACTIVADO."
             )
         logger.info(f"User {update.effective_user.id} initiated /start")
+        self._audit_log_event("START", f"user={update.effective_user.id}")
 
     @admin_only
     async def status_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -270,6 +268,8 @@ class TelegramBot:
         
         if update.message:
             await update.message.reply_text(msg)
+        
+        self._audit_log_event("STATUS_CHECK", f"user={update.effective_user.id}")
 
     # ==================== ADMIN-ONLY READ COMMANDS ====================
     
@@ -291,6 +291,8 @@ class TelegramBot:
             await update.message.reply_text(f"Precio actual de {symbol}: {ticker['price']} USDT")
         except Exception as e:
             await update.message.reply_text(f"Error al obtener precio de {symbol}: {e}")
+        
+        self._audit_log_event("PRICE_CHECK", f"symbol={symbol} user={update.effective_user.id}")
 
     @admin_only
     async def balance(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -316,6 +318,8 @@ class TelegramBot:
             await update.message.reply_text(response)
         except Exception as e:
             await update.message.reply_text(f"Error al obtener balances: {e}")
+        
+        self._audit_log_event("BALANCE_CHECK", f"user={update.effective_user.id}")
 
     @admin_only
     async def stocks(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -334,6 +338,8 @@ class TelegramBot:
         
         message += "\n⚠️ Los futures son SOLO LECTURA. No se pueden operar."
         await update.message.reply_text(message)
+        
+        self._audit_log_event("STOCKS_CHECK", f"user={update.effective_user.id}")
 
     @admin_only
     async def market(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -411,6 +417,8 @@ class TelegramBot:
             msg += "\n⚠️ Sin señales BUY actuales."
         
         await update.message.reply_text(msg)
+        
+        self._audit_log_event("MARKET_CHECK", f"user={update.effective_user.id}")
 
     # ==================== TRADING COMMANDS (PROTECTED) ====================
     
@@ -428,6 +436,7 @@ class TelegramBot:
         """Start the order confirmation flow."""
         if not self.trading_enabled:
             await update.message.reply_text("🛑 Trading desactivado. Envía /reanudar para activar.")
+            self._audit_log_event("ORDER_ATTEMPT_BLOCKED", f"side={side} trading_disabled")
             return
         
         if not context.args or len(context.args) < 2:
@@ -449,14 +458,14 @@ class TelegramBot:
             await update.message.reply_text("Cantidad inválida. Debe ser un número positivo.")
             return
         
-        # Check cooldown
+        # Check cooldown (from stop loss fills)
         if symbol in self.cooldowns:
-            cooldown_until = datetime.fromtimestamp(self.cooldowns[symbol], tz=timezone.utc)
-            if datetime.now(timezone.utc) < self.cooldowns[symbol]:
+            if time.time() < self.cooldowns[symbol]:
                 remaining = int(self.cooldowns[symbol] - time.time())
                 await update.message.reply_text(
-                    f"⏳ {symbol} en enfriamiento. Intenta en {remaining}s."
+                    f"⏳ {symbol} en enfriamiento por stop loss. Intenta en {remaining}s."
                 )
+                self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "cooldown_active")
                 return
             else:
                 del self.cooldowns[symbol]
@@ -465,12 +474,14 @@ class TelegramBot:
         risk_check = await self._check_risk_limits(side, symbol, quantity)
         if not risk_check[0]:
             await update.message.reply_text(f"🚫 Límite de riesgo: {risk_check[1]}")
+            self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", risk_check[1])
             return
         
         # Get current price for estimation
         current_price = self.binance_api.get_current_price(symbol)
         if not current_price:
             await update.message.reply_text(f"No se pudo obtener precio para {symbol}")
+            self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "no_price")
             return
         
         estimated_cost = quantity * current_price
@@ -503,6 +514,8 @@ class TelegramBot:
         
         # Send confirmation with inline buttons
         await self._send_confirmation(update, order_id)
+        
+        self._audit_log_event("ORDER_INITIATED", f"side={side} symbol={symbol} qty={quantity} user={update.effective_user.id}")
     
     async def _send_confirmation(self, update: Update, order_id: str) -> None:
         """Send confirmation message with inline buttons for SL/TP editing."""
@@ -548,7 +561,7 @@ class TelegramBot:
         pending_orders[order_id]['chat_id'] = update.effective_chat.id
         
         # Schedule expiration cleanup
-        self.application.create_task(self._expire_order(order_id), update)
+        self.application.create_task(self._expire_order(order_id))
     
     async def _expire_order(self, order_id: str) -> None:
         """Clean up expired order."""
@@ -563,348 +576,8 @@ class TelegramBot:
                 )
             except Exception:
                 pass
+            self._audit_log("ORDER_EXPIRED", order['symbol'], order['side'], order['quantity'], "EXPIRED")
             del pending_orders[order_id]
-    
-    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Handle inline button callbacks."""
-        query = update.callback_query
-        await query.answer()
-        
-        user_id = query.from_user.id
-        if user_id != self.admin_id:
-            await query.answer("🚫 Solo el administrador puede confirmar", show_alert=True)
-            return
-        
-        data = query.data
-        if not data:
-            return
-        
-        parts = data.split('_')
-        action = parts[0]
-        order_id = '_'.join(parts[1:])
-        
-        order = pending_orders.get(order_id)
-        if not order:
-            await query.answer("❌ Orden no encontrada o expirada", show_alert=True)
-            return
-        
-        if time.time() > order['expires_at']:
-            await query.answer("⏰ Orden expirada", show_alert=True)
-            del pending_orders[order_id]
-            return
-        
-        if action == "cancel":
-            await query.edit_message_text(f"❌ Orden cancelada: {order['side']} {order['symbol']}")
-            del pending_orders[order_id]
-            return
-        
-        if action == "confirm":
-            await self._execute_order(query, order_id)
-            return
-        
-        # SL/TP adjustments
-        if action == "sl":
-            if parts[1] == "down":
-                order['stop_loss'] = round(order['stop_loss'] * 0.99, 4)
-            elif parts[1] == "up":
-                order['stop_loss'] = round(order['stop_loss'] * 1.01, 4)
-        elif action == "tp":
-            if parts[1] == "down":
-                order['take_profit'] = round(order['take_profit'] * 0.99, 4)
-            elif parts[1] == "up":
-                order['take_profit'] = round(order['take_profit'] * 1.01, 4)
-        
-        # Validate SL/TP
-        if order['side'] == "BUY":
-            if order['stop_loss'] >= order['current_price']:
-                order['stop_loss'] = round(order['current_price'] * 0.98, 4)
-            if order['take_profit'] <= order['current_price']:
-                order['take_profit'] = round(order['current_price'] * 1.04, 4)
-        else:
-            if order['stop_loss'] <= order['current_price']:
-                order['stop_loss'] = round(order['current_price'] * 1.02, 4)
-            if order['take_profit'] >= order['current_price']:
-                order['take_profit'] = round(order['current_price'] * 0.96, 4)
-        
-        await self._update_confirmation_message(query, order_id)
-    
-    async def _update_confirmation_message(self, query, order_id: str) -> None:
-        """Update the confirmation message with new SL/TP."""
-        order = pending_orders[order_id]
-        
-        side_emoji = "🟢" if order['side'] == "BUY" else "🔴"
-        mode = "TESTNET" if not self.mode_real else "REAL"
-        
-        text = (
-            f"{side_emoji} Confirmar orden {order['side']}\n"
-            f"Símbolo: {order['symbol']}\n"
-            f"Cantidad: {order['quantity']}\n"
-            f"Precio estimado: {order['current_price']} USDT\n"
-            f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
-            f"Stop Loss: {order['stop_loss']} USDT\n"
-            f"Take Profit: {order['take_profit']} USDT\n"
-            f"Modo: {mode}\n"
-            f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s"
-        )
-        
-        keyboard = [
-            [
-                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm_{order_id}"),
-                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel_{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl_down_{order_id}"),
-                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl_up_{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp_down_{order_id}"),
-                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp_up_{order_id}")
-            ]
-        ]
-        
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        
-        try:
-            await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
-        except Exception:
-            pass
-    
-    async def _execute_order(self, query, order_id: str) -> None:
-        """Execute the confirmed order with price re-check."""
-        order = pending_orders.get(order_id)
-        if not order:
-            await query.answer("❌ Orden no encontrada", show_alert=True)
-            return
-        
-        # Re-check price
-        current_price = self.binance_api.get_current_price(order['symbol'])
-        if not current_price:
-            await query.edit_message_text("❌ No se pudo obtener precio actual")
-            del pending_orders[order_id]
-            return
-        
-        # Check slippage
-        price_change_pct = abs(current_price - order['current_price']) / order['current_price'] * 100
-        if price_change_pct > config.PRICE_SLIPPAGE_PCT:
-            await query.edit_message_text(
-                f"🚫 Precio cambió {price_change_pct:.2f}% (límite: {config.PRICE_SLIPPAGE_PCT}%). "
-                f"Orden cancelada por seguridad."
-            )
-            del pending_orders[order_id]
-            return
-        
-        # Execute order via central function
-        result = self.binance_api.place_order(
-            symbol=order['symbol'],
-            side=order['side'],
-            quantity=order['quantity'],
-            order_type="MARKET",
-            stop_loss=order['stop_loss'],
-            take_profit=order['take_profit'],
-            market="spot"
-        )
-        
-        if result and 'error' not in result:
-            # Success
-            self._audit_log(
-                f"{order['side']}_EXECUTED", order['symbol'], order['side'], 
-                order['quantity'], "SUCCESS"
-            )
-            
-            # Update state
-            self.orders_today += 1
-            self._save_state()
-            
-            await query.edit_message_text(
-                f"✅ Orden {order['side']} EJECUTADA\n"
-                f"Símbolo: {order['symbol']}\n"
-                f"Cantidad: {order['quantity']}\n"
-                f"Stop Loss: {order['stop_loss']}\n"
-                f"Take Profit: {order['take_profit']}"
-            )
-        else:
-            error = result.get('error', 'Error desconocido') if result else 'Error desconocido'
-            self._audit_log(
-                f"{order['side']}_FAILED", order['symbol'], order['side'],
-                order['quantity'], "FAILED", error
-            )
-            await query.edit_message_text(f"❌ Error al ejecutar: {error}")
-        
-        del pending_orders[order_id]
-
-    # ==================== RISK LIMITS ====================
-    
-    async def _check_risk_limits(self, side: str, symbol: str, quantity: float) -> Tuple[bool, str]:
-        """Check all risk limits before allowing order."""
-        
-        # 1. Check daily loss limit
-        await self._update_daily_loss()
-        if self.daily_loss_pct >= config.MAX_DAILY_LOSS_PCT:
-            return False, f"Pérdida diaria {self.daily_loss_pct:.2f}% ≥ límite {config.MAX_DAILY_LOSS_PCT}%"
-        
-        # 2. Check max order size
-        current_price = self.binance_api.get_current_price(symbol)
-        if current_price:
-            estimated_cost = quantity * current_price
-            if estimated_cost > config.MAX_ORDER_USDT:
-                return False, f"Costo estimado {estimated_cost:.2f} > máx {config.MAX_ORDER_USDT} USDT"
-        
-        # 3. Check max orders per day
-        await self._reset_daily_counters()
-        if self.orders_today >= config.MAX_ORDERS_PER_DAY:
-            return False, f"Límite diario de órdenes alcanzado ({config.MAX_ORDERS_PER_DAY})"
-        
-        # 3. Check cooldown
-        if symbol in self.cooldowns:
-            if time.time() < self.cooldowns[symbol]:
-                return False, f"{symbol} en enfriamiento"
-        
-        # 4. Check max open positions (simplified)
-        # Would need position tracking - placeholder
-        
-        return True, ""
-    
-    async def _reset_daily_counters(self) -> None:
-        """Reset daily counters if new day (using configured timezone)."""
-        tz = timezone(timedelta(hours=-7))  # America/Tijuana = UTC-7
-        today = datetime.now(tz).date()
-        
-        if self.orders_date != today.isoformat():
-            self.orders_today = 0
-            self.orders_date = today.isoformat()
-            self._save_state()
-    
-    async def _update_daily_loss(self) -> None:
-        """Calculate daily loss percentage with deposit/withdrawal adjustment."""
-        tz = timezone(timedelta(hours=-7))  # America/Tijuana
-        today = datetime.now(tz).date()
-        today_str = today.isoformat()
-        
-        # Reset if new day
-        if self.daily_loss_date != today_str:
-            self.daily_loss_base = None
-            self.daily_loss_date = today_str
-            self.daily_loss_pct = 0.0
-        
-        # Get current total value
-        current_value = self.binance_api.get_total_account_value_usdt()
-        
-        if self.daily_loss_base is None:
-            self.daily_loss_base = float(current_value)
-            self.daily_loss_pct = 0.0
-        else:
-            # TODO: Adjust for deposits/withdrawals during day
-            # For now, simple calculation
-            self.daily_loss_pct = max(0, (self.daily_loss_base - float(current_value)) / self.daily_loss_base * 100)
-        
-        self.daily_loss_pct = max(0, self.daily_loss_pct)
-        self._save_state()
-    
-    # ==================== EMERGENCY STOP / RESUME ====================
-    
-    @admin_only
-    async def stop_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Emergency stop - cancels ENTRY orders only, keeps SL/TP."""
-        # Cancel pending confirmations
-        for oid in list(pending_orders.keys()):
-            del pending_orders[oid]
-        
-        # Cancel entry orders on exchange
-        cancelled = self.binance_api.cancel_open_entry_orders()
-        
-        self.trading_enabled = False
-        self._save_state()
-        
-        msg = "🛑 TRADING DETENIDO\n"
-        msg += f"Órdenes de entrada canceladas: {len(cancelled)}\n"
-        msg += "Stop Loss y Take Profit de posiciones abiertas NO tocados.\n"
-        msg += "Envía /reanudar para reactivar."
-        
-        await update.message.reply_text(msg)
-        logger.warning(f"Emergency stop by admin. Cancelled {len(cancelled)} entry orders.")
-    
-    @admin_only
-    async def resume_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Resume trading after stop."""
-        self.trading_enabled = True
-        self._save_state()
-        await update.message.reply_text("▶️ Trading REACTIVADO. Los comandos /buy y /sell ya funcionan.")
-
-    # ==================== MODE REAL ====================
-    
-    @admin_only
-    async def mode_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Handle /mode real and /mode testnet."""
-        if not context.args:
-            mode = "TESTNET" if not self.mode_real else "REAL"
-            await update.message.reply_text(
-                f"Modo actual: {mode}\n"
-                f"Uso: /mode real  (requiere frase de confirmación)\n"
-                f"     /mode testnet"
-            )
-            return
-        
-        arg = context.args[0].lower()
-        
-        if arg == "testnet":
-            self.mode_real = False
-            await update.message.reply_text("🔵 Modo TESTNET activado. Trading seguro.")
-        
-        elif arg == "real":
-            if not context.args or len(context.args) < 2:
-                await update.message.reply_text(
-                    "⚠️ Para activar modo REAL debes escribir la frase exacta:\n\n"
-                    f"<code>/mode real {config.CONFIRMATION_PHRASE_REAL}</code>\n\n"
-                    "Copia y pega la frase completa.",
-                    parse_mode="HTML"
-                )
-                return
-            
-            phrase = ' '.join(context.args[1:])
-            if phrase != config.CONFIRMATION_PHRASE_REAL:
-                await update.message.reply_text("❌ Frase incorrecta. Modo REAL no activado.")
-                return
-            
-            self.mode_real = True
-            # Recreate BinanceAPI with real mode
-            self.binance_api = BinanceAPI()  # Will use updated config.BINANCE_TESTNET
-            await update.message.reply_text(
-                "🔴 MODO REAL ACTIVADO. ¡CUIDADO! Dinero real en juego.\n"
-                "El modo vuelve a TESTNET al reiniciar el bot."
-            )
-            logger.warning("MODO REAL ACTIVADO por administrador")
-        
-        else:
-            await update.message.reply_text("Uso: /mode real|testnet")
-
-    # ==================== OTHER COMMANDS ====================
-    
-    @admin_only
-    async def run_backtest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        import subprocess
-        result = subprocess.run(
-            [sys.executable, "backtest_rsi_ema.py"],
-            capture_output=True, text=True
-        )
-        if result.stdout.strip():
-            await update.message.reply_text(f"📊 Backtest:\n{result.stdout}")
-        else:
-            await update.message.reply_text(f"⚠️ Sin salida:\n{result.stderr}")
-
-    # ==================== PROTECTED - BLOCKED ====================
-    
-    async def buy_asset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Legacy /buy - redirect to new flow."""
-        await update.message.reply_text("Usa /buy <SYMBOL> <CANTIDAD> para el nuevo flujo con confirmación.")
-
-    async def sell_asset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Legacy /sell - redirect to new flow."""
-        await update.message.reply_text("Usa /sell <SYMBOL> <CANTIDAD> para el nuevo flujo con confirmación.")
-
-    # /invest removed (alias of /buy)
-    # /withdraw removed
-
-    # ==================== CALLBACK HANDLER ====================
     
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle inline button callbacks for order confirmation."""
@@ -914,13 +587,14 @@ class TelegramBot:
         user_id = query.from_user.id
         if user_id != self.admin_id:
             await query.answer("🚫 Solo el administrador", show_alert=True)
+            self._audit_log("UNAUTHORIZED_CALLBACK", "", "", 0, "REJECTED", f"user={user_id}")
             return
         
         data = query.data
         if not data:
             return
         
-        # Parse callback data: action_orderid
+        # Parse callback data
         if '_' not in data:
             return
         
@@ -939,6 +613,7 @@ class TelegramBot:
         if action == "cancel":
             del pending_orders[order_id]
             await query.edit_message_text("❌ Cancelada")
+            self._audit_log("ORDER_CANCELLED", order['symbol'], order['side'], order['quantity'], "CANCELLED")
             return
         
         if action == "confirm":
@@ -984,19 +659,69 @@ class TelegramBot:
                     order['take_profit'] = round(price * 0.96, 4)
             
             # Update message
-            await self._update_confirmation_display(query, order_id)
+            await self._update_confirmation_message(query, order_id)
+    
+    async def _update_confirmation_message(self, query, order_id: str) -> None:
+        """Update the confirmation message with new SL/TP."""
+        order = pending_orders[order_id]
+        
+        side_emoji = "🟢" if order['side'] == "BUY" else "🔴"
+        mode = "TESTNET" if not self.mode_real else "REAL"
+        
+        text = (
+            f"{side_emoji} Confirmar orden {order['side']}\n"
+            f"Símbolo: {order['symbol']}\n"
+            f"Cantidad: {order['quantity']}\n"
+            f"Precio estimado: {order['current_price']} USDT\n"
+            f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+            f"Stop Loss: {order['stop_loss']} USDT\n"
+            f"Take Profit: {order['take_profit']} USDT\n"
+            f"Modo: {mode}\n"
+            f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s"
+        )
+        
+        keyboard = [
+            [
+                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm_{order_id}"),
+                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel_{order_id}")
+            ],
+            [
+                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl_down_{order_id}"),
+                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl_up_{order_id}")
+            ],
+            [
+                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp_down_{order_id}"),
+                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp_up_{order_id}")
+            ]
+        ]
+        
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        
+        try:
+            await query.edit_message_text(text, reply_markup=reply_markup)
+        except Exception:
+            pass
     
     async def _execute_order_callback(self, query, order_id: str) -> None:
-        """Execute order from callback."""
+        """Execute the confirmed order with re-validation of all limits."""
         order = pending_orders.get(order_id)
         if not order:
             await query.edit_message_text("❌ Orden no encontrada")
             return
         
-        # Re-check price
+        # RE-VALIDATE ALL LIMITS JUST BEFORE EXECUTION
+        risk_check = await self._check_risk_limits(order['side'], order['symbol'], order['quantity'])
+        if not risk_check[0]:
+            await query.edit_message_text(f"🚫 Límite de riesgo (re-validación): {risk_check[1]}")
+            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", risk_check[1])
+            del pending_orders[order_id]
+            return
+        
+        # Re-check price for slippage
         current_price = self.binance_api.get_current_price(order['symbol'])
         if not current_price:
-            await query.edit_message_text("❌ Sin precio actual")
+            await query.edit_message_text("❌ No se pudo obtener precio actual")
+            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "no_price_revalidate")
             del pending_orders[order_id]
             return
         
@@ -1006,10 +731,11 @@ class TelegramBot:
             await query.edit_message_text(
                 f"🚫 Precio cambió {change_pct:.2f}% > {config.PRICE_SLIPPAGE_PCT}%. Cancelado."
             )
+            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", f"slippage_{change_pct:.2f}%")
             del pending_orders[order_id]
             return
         
-        # Execute
+        # Execute order
         await query.edit_message_text("⏳ Ejecutando orden...")
         
         result = self.binance_api.place_order(
@@ -1023,10 +749,14 @@ class TelegramBot:
         )
         
         if result and 'error' not in result:
+            # Success
             self.orders_today += 1
             self._save_state()
-            self._audit_log("EXECUTED", order['symbol'], order['side'], 
-                          order['quantity'], "SUCCESS")
+            
+            # Check for stop loss fill to set cooldown
+            await self._check_and_set_cooldown(order['symbol'])
+            
+            self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
             
             await query.edit_message_text(
                 f"✅ {order['side']} EJECUTADO\n"
@@ -1036,8 +766,380 @@ class TelegramBot:
         else:
             err = result.get('error', 'Error') if result else 'Error'
             await query.edit_message_text(f"❌ Error: {err}")
+            self._audit_log("ORDER_FAILED", order['symbol'], order['side'], order['quantity'], "FAILED", err)
         
         del pending_orders[order_id]
+    
+    async def _check_and_set_cooldown(self, symbol: str) -> None:
+        """Check if a stop loss was filled recently and set cooldown if so."""
+        try:
+            cooldown_hours = config.COOLDOWN_HOURS_AFTER_STOP
+            if cooldown_hours <= 0:
+                return
+            
+            # Check if stop loss was filled recently
+            stop_filled = self.binance_api.check_stop_loss_filled_recently(symbol, cooldown_hours)
+            
+            if stop_filled:
+                cooldown_until = time.time() + int(cooldown_hours * 3600)
+                self.cooldowns[symbol] = cooldown_until
+                self._save_state()
+                logger.info(f"Cooldown set for {symbol} until {datetime.fromtimestamp(cooldown_until)}")
+                self._audit_log_event("COOLDOWN_SET", f"symbol={symbol} hours={cooldown_hours}")
+        except Exception as e:
+            logger.error(f"Error checking/setting cooldown for {symbol}: {e}")
+
+    # ==================== RISK LIMITS ====================
+    
+    async def _check_risk_limits(self, side: str, symbol: str, quantity: float) -> Tuple[bool, str]:
+        """Check all risk limits before allowing order. Fail-closed on errors."""
+        
+        try:
+            # 1. Check daily loss limit
+            await self._update_daily_loss()
+            if self.daily_loss_pct >= config.MAX_DAILY_LOSS_PCT:
+                return False, f"Pérdida diaria {self.daily_loss_pct:.2f}% ≥ límite {config.MAX_DAILY_LOSS_PCT}%"
+            
+            # 2. Check max order size
+            current_price = self.binance_api.get_current_price(symbol)
+            if not current_price:
+                return False, "No se pudo obtener precio actual"
+            
+            estimated_cost = quantity * current_price
+            if estimated_cost > config.MAX_ORDER_USDT:
+                return False, f"Costo estimado {estimated_cost:.2f} > máx {config.MAX_ORDER_USDT} USDT"
+            
+            # 3. Check max orders per day
+            await self._reset_daily_counters()
+            if self.orders_today >= config.MAX_ORDERS_PER_DAY:
+                return False, f"Límite diario de órdenes alcanzado ({config.MAX_ORDERS_PER_DAY})"
+            
+            # 4. Check max open positions
+            positions = self.binance_api.get_open_positions(config.MIN_POSITION_VALUE_USDT)
+            if len(positions) >= config.MAX_OPEN_POSITIONS:
+                return False, f"Máx posiciones abiertas alcanzado ({config.MAX_OPEN_POSITIONS})"
+            
+            # 5. Check cooldown
+            if symbol in self.cooldowns:
+                if time.time() < self.cooldowns[symbol]:
+                    return False, f"{symbol} en enfriamiento por stop loss"
+            
+            return True, ""
+            
+        except Exception as e:
+            logger.error(f"Error checking risk limits: {e}")
+            return False, f"Error validando límites: {e}"
+    
+    async def _reset_daily_counters(self) -> None:
+        """Reset daily counters if new day (using configured timezone)."""
+        try:
+            tz = timezone(timedelta(hours=-7))  # America/Tijuana = UTC-7
+            today = datetime.now(tz).date()
+            
+            if self.orders_date != today.isoformat():
+                self.orders_today = 0
+                self.orders_date = today.isoformat()
+                self._save_state()
+        except Exception as e:
+            logger.error(f"Error resetting daily counters: {e}")
+            raise
+    
+    async def _update_daily_loss(self) -> None:
+        """Calculate daily loss percentage with deposit/withdrawal adjustment."""
+        try:
+            tz = timezone(timedelta(hours=-7))  # America/Tijuana
+            today = datetime.now(tz).date()
+            today_str = today.isoformat()
+            
+            # Reset if new day
+            if self.daily_loss_date != today_str:
+                self.daily_loss_base = None
+                self.daily_loss_date = today_str
+                self.daily_loss_pct = 0.0
+            
+            # Get current total value
+            current_value = self.binance_api.get_total_account_value_usdt()
+            
+            # Get deposits/withdrawals for today
+            tz = timezone(timedelta(hours=-7))
+            start_of_day = int(datetime.combine(today, datetime.min.time(), tzinfo=tz).timestamp() * 1000)
+            end_of_day = int(datetime.combine(today, datetime.max.time(), tzinfo=tz).timestamp() * 1000)
+            
+            dw_records = self.binance_api.get_deposit_withdraw_history(start_time=start_of_day, end_time=end_of_day)
+            
+            # Calculate net cash flow (deposits - withdrawals)
+            net_cash_flow = Decimal('0')
+            for record in dw_records:
+                if record.get('status') == 'success' or record.get('status') == 1:
+                    if record.get('type') == 'deposit':
+                        net_cash_flow += record.get('amount', Decimal('0'))
+                    elif record.get('type') == 'withdraw':
+                        net_cash_flow -= record.get('amount', Decimal('0'))
+            
+            if config.BINANCE_TESTNET and net_cash_flow == 0:
+                # In testnet, warn if no history
+                logger.warning("Testnet: No deposit/withdrawal history available for daily loss adjustment")
+            
+            if self.daily_loss_base is None:
+                # First measurement of the day: base = current_value - net_cash_flow
+                self.daily_loss_base = float(current_value) - float(net_cash_flow)
+                self.daily_loss_pct = 0.0
+            else:
+                # Adjust for cash flows: effective_start = base + deposits - withdrawals
+                effective_start = self.daily_loss_base + float(net_cash_flow)
+                self.daily_loss_pct = max(0, (effective_start - float(current_value)) / effective_start * 100)
+            
+            self.daily_loss_pct = max(0, self.daily_loss_pct)
+            self._save_state()
+            
+        except Exception as e:
+            logger.error(f"Error updating daily loss: {e}")
+            # Fail-closed: on error, assume worst case
+            self.daily_loss_pct = config.MAX_DAILY_LOSS_PCT
+            self._save_state()
+            raise
+    
+    async def _calculate_daily_loss_pct(self) -> float:
+        """Calculate current daily loss percentage for status display."""
+        try:
+            await self._update_daily_loss()
+            return self.daily_loss_pct
+        except Exception:
+            return config.MAX_DAILY_LOSS_PCT
+    
+    # ==================== EMERGENCY STOP / RESUME ====================
+    
+    @admin_only
+    async def stop_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Emergency stop - cancels ENTRY orders only, keeps SL/TP."""
+        # Cancel pending confirmations
+        for oid in list(pending_orders.keys()):
+            del pending_orders[oid]
+        
+        # Cancel entry orders on exchange
+        cancelled = self.binance_api.cancel_open_entry_orders()
+        
+        self.trading_enabled = False
+        self._save_state()
+        
+        msg = "🛑 TRADING DETENIDO\n"
+        msg += f"Órdenes de entrada canceladas: {len(cancelled)}\n"
+        msg += "Stop Loss y Take Profit de posiciones abiertas NO tocados.\n"
+        msg += "Envía /reanudar para reactivar."
+        
+        await update.message.reply_text(msg)
+        logger.warning(f"Emergency stop by admin. Cancelled {len(cancelled)} entry orders.")
+        self._audit_log_event("EMERGENCY_STOP", f"cancelled_entry_orders={len(cancelled)}")
+    
+    @admin_only
+    async def resume_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Resume trading after stop."""
+        self.trading_enabled = True
+        self._save_state()
+        await update.message.reply_text("▶️ Trading REACTIVADO. Los comandos /buy y /sell ya funcionan.")
+        self._audit_log_event("TRADING_RESUMED", "")
+    
+    # ==================== MODE REAL ====================
+    
+    @admin_only
+    async def mode_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /mode real and /mode testnet."""
+        if not context.args:
+            mode = "TESTNET" if not self.mode_real else "REAL"
+            await update.message.reply_text(
+                f"Modo actual: {mode}\n"
+                f"Uso: /mode real  (requiere frase de confirmación)\n"
+                f"     /mode testnet"
+            )
+            return
+        
+        arg = context.args[0].lower()
+        
+        if arg == "testnet":
+            self.mode_real = False
+            await update.message.reply_text("🔵 Modo TESTNET activado. Trading seguro.")
+            self._audit_log_event("MODE_CHANGE", "mode=TESTNET")
+        
+        elif arg == "real":
+            if not context.args or len(context.args) < 2:
+                await update.message.reply_text(
+                    "⚠️ Para activar modo REAL debes escribir la frase exacta:\n\n"
+                    f"<code>/mode real {config.CONFIRMATION_PHRASE_REAL}</code>\n\n"
+                    "Copia y pega la frase completa.",
+                    parse_mode="HTML"
+                )
+                return
+            
+            phrase = ' '.join(context.args[1:])
+            if phrase != config.CONFIRMATION_PHRASE_REAL:
+                await update.message.reply_text("❌ Frase incorrecta. Modo REAL no activado.")
+                self._audit_log_event("MODE_REAL_ATTEMPT_FAILED", "wrong_phrase")
+                return
+            
+            self.mode_real = True
+            # Recreate BinanceAPI with real mode
+            self.binance_api = BinanceAPI()  # Will use updated config.BINANCE_TESTNET
+            await update.message.reply_text(
+                "🔴 MODO REAL ACTIVADO. ¡CUIDADO! Dinero real en juego.\n"
+                "El modo vuelve a TESTNET al reiniciar el bot."
+            )
+            logger.warning("MODO REAL ACTIVADO por administrador")
+            self._audit_log_event("MODE_CHANGE", "mode=REAL")
+        
+        else:
+            await update.message.reply_text("Uso: /mode real|testnet")
+
+    # ==================== OTHER COMMANDS ====================
+    
+    @admin_only
+    async def run_backtest(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, "backtest_rsi_ema.py"],
+            capture_output=True, text=True
+        )
+        if result.stdout.strip():
+            await update.message.reply_text(f"📊 Backtest:\n{result.stdout}")
+        else:
+            await update.message.reply_text(f"⚠️ Sin salida:\n{result.stderr}")
+
+    # ==================== LEGACY / BLOCKED ====================
+    
+    async def buy_asset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Legacy /buy - redirect to new flow."""
+        await update.message.reply_text("Usa /buy <SYMBOL> <CANTIDAD> para el nuevo flujo con confirmación.")
+
+    async def sell_asset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Legacy /sell - redirect to new flow."""
+        await update.message.reply_text("Usa /sell <SYMBOL> <CANTIDAD> para el nuevo flujo con confirmación.")
+
+    # /invest removed (alias of /buy)
+    # /withdraw removed
+
+    # ==================== CALLBACK HANDLER ====================
+    
+    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle inline button callbacks for order confirmation."""
+        query = update.callback_query
+        await query.answer()
+        
+        user_id = query.from_user.id
+        if user_id != self.admin_id:
+            await query.answer("🚫 Solo el administrador", show_alert=True)
+            self._audit_log("UNAUTHORIZED_CALLBACK", "", "", 0, "REJECTED", f"user={user_id}")
+            return
+        
+        data = query.data
+        if not data:
+            return
+        
+        # Parse callback data
+        if '_' not in data:
+            return
+        
+        action, order_id = data.split('_', 1)
+        order = pending_orders.get(order_id)
+        
+        if not order:
+            await query.answer("❌ Orden no encontrada", show_alert=True)
+            return
+        
+        if time.time() > order['expires_at']:
+            await query.answer("⏰ Expirada", show_alert=True)
+            del pending_orders[order_id]
+            return
+        
+        if action == "cancel":
+            del pending_orders[order_id]
+            await query.edit_message_text("❌ Cancelada")
+            self._audit_log("ORDER_CANCELLED", order['symbol'], order['side'], order['quantity'], "CANCELLED")
+            return
+        
+        if action == "confirm":
+            await query.edit_message_text("⏳ Ejecutando...")
+            await self._execute_order_callback(query, order_id)
+            return
+        
+        # SL/TP adjustments
+        if data.startswith(('sl_', 'tp_')):
+            parts = data.split('_')
+            adj_type = parts[0]  # sl or tp
+            direction = parts[1]  # up or down
+            oid = '_'.join(parts[2:])
+            
+            order = pending_orders.get(oid)
+            if not order:
+                await query.answer("❌ No encontrada", show_alert=True)
+                return
+            
+            step = 0.01  # 1%
+            if adj_type == 'sl':
+                if direction == 'up':
+                    order['stop_loss'] = round(order['stop_loss'] * 1.01, 4)
+                else:
+                    order['stop_loss'] = round(order['stop_loss'] * 0.99, 4)
+            elif adj_type == 'tp':
+                if direction == 'up':
+                    order['take_profit'] = round(order['take_profit'] * 1.01, 4)
+                else:
+                    order['take_profit'] = round(order['take_profit'] * 0.99, 4)
+            
+            # Validate SL/TP relative to current price
+            price = order['current_price']
+            if order['side'] == 'BUY':
+                if order['stop_loss'] >= price:
+                    order['stop_loss'] = round(price * 0.98, 4)
+                if order['take_profit'] <= price:
+                    order['take_profit'] = round(price * 1.04, 4)
+            else:
+                if order['stop_loss'] <= price:
+                    order['stop_loss'] = round(price * 1.02, 4)
+                if order['take_profit'] >= price:
+                    order['take_profit'] = round(price * 0.96, 4)
+            
+            # Update message
+            await self._update_confirmation_message(query, order_id)
+    
+    async def _update_confirmation_message(self, query, order_id: str) -> None:
+        """Update the confirmation message with new SL/TP."""
+        order = pending_orders[order_id]
+        
+        side_emoji = "🟢" if order['side'] == "BUY" else "🔴"
+        mode = "TESTNET" if not self.mode_real else "REAL"
+        
+        text = (
+            f"{side_emoji} Confirmar orden {order['side']}\n"
+            f"Símbolo: {order['symbol']}\n"
+            f"Cantidad: {order['quantity']}\n"
+            f"Precio estimado: {order['current_price']} USDT\n"
+            f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+            f"Stop Loss: {order['stop_loss']} USDT\n"
+            f"Take Profit: {order['take_profit']} USDT\n"
+            f"Modo: {mode}\n"
+            f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s"
+        )
+        
+        keyboard = [
+            [
+                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm_{order_id}"),
+                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel_{order_id}")
+            ],
+            [
+                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl_down_{order_id}"),
+                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl_up_{order_id}")
+            ],
+            [
+                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp_down_{order_id}"),
+                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp_up_{order_id}")
+            ]
+        ]
+        
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        
+        try:
+            await query.edit_message_text(text, reply_markup=reply_markup)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

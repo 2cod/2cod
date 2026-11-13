@@ -130,6 +130,7 @@ class RiskConfig(BaseSettings):
     max_orders_per_day: int = Field(default=10, ge=1)
     max_daily_loss_pct: float = Field(default=5.0, gt=0, le=100)
     cooldown_hours_after_stop: float = Field(default=4.0, ge=0)
+    min_position_value_usdt: float = Field(default=10.0, gt=0)
 
 
 class DataQualityConfig(BaseSettings):
@@ -248,6 +249,7 @@ MAX_OPEN_POSITIONS = settings.risk.max_open_positions
 MAX_ORDERS_PER_DAY = settings.risk.max_orders_per_day
 MAX_DAILY_LOSS_PCT = settings.risk.max_daily_loss_pct
 COOLDOWN_HOURS_AFTER_STOP = settings.risk.cooldown_hours_after_stop
+MIN_POSITION_VALUE_USDT = settings.risk.min_position_value_usdt
 
 USE_CLOSED_CANDLES_ONLY = settings.data_quality.use_closed_candles_only
 MIN_CANDLES_EMA50 = settings.data_quality.min_candles_for_ema50

@@ -424,6 +424,217 @@ class BinanceAPI:
             return float(ticker['price'])
         return None
 
+    def get_deposit_withdraw_history(
+        self,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+        asset: Optional[str] = None,
+        type_filter: Optional[str] = None  # 'deposit' or 'withdraw'
+    ) -> List[Dict]:
+        """
+        Get deposit and withdrawal history for daily loss adjustment.
+        
+        Args:
+            start_time: Start timestamp in milliseconds
+            end_time: End timestamp in milliseconds
+            asset: Asset symbol filter (optional)
+            type_filter: 'deposit' or 'withdraw' (optional)
+            
+        Returns:
+            List of deposit/withdrawal records with amount, asset, status, timestamp
+        """
+        try:
+            deposits = []
+            withdraws = []
+            
+            # Get deposits
+            if type_filter is None or type_filter == 'deposit':
+                try:
+                    deposit_history = self.client.get_deposit_history(
+                        coin=asset,
+                        startTime=start_time,
+                        endTime=end_time
+                    )
+                    for d in deposit_history:
+                        d['type'] = 'deposit'
+                        d['asset'] = d.get('coin', '')
+                        d['amount'] = Decimal(str(d.get('amount', 0)))
+                        d['status'] = d.get('status', '')
+                        d['timestamp'] = d.get('insertTime', 0)
+                    deposits = deposit_history
+                except Exception as e:
+                    logger.warning(f"Could not fetch deposit history: {e}")
+            
+            # Get withdrawals
+            if type_filter is None or type_filter == 'withdraw':
+                try:
+                    withdraw_history = self.client.get_withdraw_history(
+                        coin=asset,
+                        startTime=start_time,
+                        endTime=end_time
+                    )
+                    for w in withdraw_history:
+                        w['type'] = 'withdraw'
+                        w['asset'] = w.get('coin', '')
+                        w['amount'] = Decimal(str(w.get('amount', 0)))
+                        w['status'] = w.get('status', '')
+                        w['timestamp'] = w.get('applyTime', 0)
+                    withdraws = withdraw_history
+                except Exception as e:
+                    logger.warning(f"Could not fetch withdraw history: {e}")
+            
+            all_records = deposits + withdraws
+            # Sort by timestamp
+            all_records.sort(key=lambda x: x.get('timestamp', 0))
+            return all_records
+            
+        except Exception as e:
+            logger.error(f"Error fetching deposit/withdraw history: {e}")
+            return []
+
+    def get_open_positions(self, min_value_usdt: Optional[float] = None) -> Dict[str, Dict]:
+        """
+        Get open positions (non-USDT assets with USDT value above min threshold).
+        
+        Definition of "open position":
+        - Asset != USDT
+        - Free balance > 0
+        - USDT value = free_balance * current_price > min_value_usdt
+        
+        Args:
+            min_value_usdt: Minimum USDT value to consider as open position (default from config)
+            
+        Returns:
+            Dict of asset -> {amount, usdt_value, price}
+        """
+        if min_value_usdt is None:
+            min_value_usdt = config.MIN_POSITION_VALUE_USDT
+            
+        try:
+            balances = self.get_all_balances()
+            positions = {}
+            
+            for asset, free_amount in balances.items():
+                if asset == 'USDT' or free_amount <= 0:
+                    continue
+                
+                # Get current price in USDT
+                symbol = f"{asset}USDT"
+                ticker = self.get_symbol_ticker(symbol)
+                if not ticker or 'price' not in ticker:
+                    logger.debug(f"No USDT pair for {asset}, skipping position check")
+                    continue
+                
+                price = Decimal(str(ticker['price']))
+                usdt_value = free_amount * price
+                
+                if usdt_value >= min_value_usdt:
+                    positions[asset] = {
+                        'amount': free_amount,
+                        'usdt_value': usdt_value,
+                        'price': price
+                    }
+                    logger.debug(f"Open position: {asset} = {free_amount} (${usdt_value:.2f} USDT)")
+            
+            logger.info(f"Open positions ({len(positions)}): {list(positions.keys())}")
+            return positions
+            
+        except Exception as e:
+            logger.error(f"Error getting open positions: {e}")
+            return {}
+
+    def get_order_history(
+        self,
+        symbol: str,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+        limit: int = 50
+    ) -> List[Dict]:
+        """
+        Get order history for a symbol (for cooldown detection).
+        
+        Args:
+            symbol: Trading pair symbol
+            start_time: Start timestamp in milliseconds
+            end_time: End timestamp in milliseconds
+            limit: Maximum number of orders to return
+            
+        Returns:
+            List of order records with status, side, type, executedQty, price, time
+        """
+        try:
+            orders = self.client.get_all_orders(
+                symbol=symbol,
+                startTime=start_time,
+                endTime=end_time,
+                limit=limit
+            )
+            
+            # Filter filled orders only
+            filled_orders = [
+                o for o in orders 
+                if o.get('status') == 'FILLED' and float(o.get('executedQty', 0)) > 0
+            ]
+            
+            # Sort by time descending
+            filled_orders.sort(key=lambda x: x.get('time', 0), reverse=True)
+            
+            return filled_orders
+            
+        except Exception as e:
+            logger.error(f"Error fetching order history for {symbol}: {e}")
+            return []
+
+    def check_stop_loss_filled_recently(
+        self,
+        symbol: str,
+        cooldown_hours: float
+    ) -> bool:
+        """
+        Check if a stop loss order was filled for this symbol within cooldown window.
+        Detects stop loss fills by looking for SELL orders that filled below market price
+        or orders with stopPrice set.
+        
+        Args:
+            symbol: Trading pair symbol
+            cooldown_hours: Cooldown window in hours
+            
+        Returns:
+            True if stop loss was filled within cooldown window
+        """
+        try:
+            cooldown_ms = int(cooldown_hours * 3600 * 1000)
+            start_time = int(time.time() * 1000) - cooldown_ms
+            
+            orders = self.get_order_history(symbol, start_time=start_time)
+            
+            for order in orders:
+                # Check if it's a filled SELL order that could be a stop loss
+                if order.get('side') == 'SELL' and order.get('status') == 'FILLED':
+                    # Check if it has stopPrice (stop loss order)
+                    if order.get('stopPrice') and float(order.get('stopPrice', 0)) > 0:
+                        logger.info(f"Stop loss fill detected for {symbol}: order {order.get('orderId')}")
+                        return True
+                    
+                    # Alternative: check if order type indicates stop loss
+                    order_type = order.get('type', '')
+                    if 'STOP' in order_type.upper():
+                        logger.info(f"Stop loss fill detected for {symbol} (type={order_type}): order {order.get('orderId')}")
+                        return True
+            
+            return False
+            
+        except Exception as e:
+            logger.error(f"Error checking stop loss history for {symbol}: {e}")
+            return False
+
+    def get_current_price(self, symbol: str) -> Optional[float]:
+        """Get current price for slippage check."""
+        ticker = self.get_symbol_ticker(symbol)
+        if ticker and 'price' in ticker:
+            return float(ticker['price'])
+        return None
+
     # Keep existing methods for compatibility
     def get_symbol_ticker(self, symbol: str) -> Optional[Dict]:
         try:
