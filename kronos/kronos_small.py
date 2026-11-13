@@ -144,4 +144,3 @@ def plot_candles(df, symbol, signal=None, stop_loss=None, take_profit=None):
     ax.set_title(f"{symbol} - Últimas 50 velas")
     ax.set_ylabel("Precio (USDT)")
     ax.legend()
-    plt.show()
