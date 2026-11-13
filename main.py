@@ -1,17 +1,25 @@
 from telegram_bot import TelegramBot
+import config
 
 def main() -> None:
     """
     Entry point of the application.
     Initializes and starts the Telegram bot for Binance integration.
     """
-    print("Starting Telegram Binance bot application...")
+    mode = "[TESTNET]" if config.BINANCE_TESTNET else "[REAL]"
+    print(f"Starting Telegram Binance bot application... {mode}")
+    print(f"Admin ID: {config.TELEGRAM_ADMIN_ID}")
+    print(f"Trading: DESACTIVADO (envía /reanudar para activar)")
     try:
-        bot = TelegramBot()              # crea una instancia del bot
-        bot.application.run_polling()    # inicia el bot y lo pone a escuchar mensajes
+        bot = TelegramBot(trading_enabled=False)
+        bot.application.run_polling()
+    except ValueError as e:
+        print(f"CONFIG ERROR: {e}")
+        print("Bot detenido. Corrige config.yaml / .env y reinicia.")
+        sys.exit(1)
     except Exception as e:
         print(f"An unhandled error occurred during bot startup: {e}")
-        # En producción, esto debería ir a un sistema de logging robusto.
 
 if __name__ == "__main__":
+    import sys
     main()

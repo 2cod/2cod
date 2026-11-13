@@ -84,7 +84,7 @@ try:
     print(f"  [FAIL] FAILED: Should have raised validation error for admin_id=0")
     sys.exit(1)
 except Exception as e:
-    if "TELEGRAM_ADMIN_ID must be a positive integer" in str(e):
+    if "TELEGRAM_ADMIN_ID debe ser un entero positivo" in str(e):
         print(f"  [OK] Correctly rejected admin_id=0 via env var")
     else:
         print(f"  [FAIL] Wrong error: {e}")

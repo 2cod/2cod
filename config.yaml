@@ -4,6 +4,7 @@
 binance:
   api_key: ""  # Set via API_KEY env var
   api_secret: ""  # Set via API_SECRET env var
+  testnet: true  # Default true; solo "false"/"0"/"no"/"off" => REAL
   default_candle_limit: 300
   spot_candle_limit: 300
   futures_candle_limit: 300
@@ -32,7 +33,7 @@ binance:
 
 telegram:
   bot_token: ""  # Set via TELEGRAM_TOKEN env var
-  admin_id: 0  # Set via TELEGRAM_ADMIN_ID env var
+  admin_id: 0  # Set via TELEGRAM_ADMIN_ID env var (REQUIRED)
   max_message_len: 4000
   parse_mode: "HTML"
 
@@ -48,12 +49,28 @@ indicators:
 risk:
   stop_loss_pct: 0.02
   take_profit_pct: 0.04
+  max_order_usdt: 500
+  max_open_positions: 3
+  max_orders_per_day: 10
+  max_daily_loss_pct: 5.0
+  cooldown_hours_after_stop: 4
 
 data_quality:
   use_closed_candles_only: true
   min_candles_for_ema50: 50
   min_candles_for_ema200: 200
   min_candles_for_rsi: 14
+
+security:
+  price_slippage_pct: 1.0
+  confirmation_phrase_real: "ENTIENDO QUE ESTO USA DINERO REAL Y ACEPTO EL RIESGO"
+  admin_id_required: true
+
+state:
+  file: "bot_state.json"
+
+daily_loss:
+  timezone: "America/Tijuana"
 
 logging:
   level: "INFO"
