@@ -477,18 +477,6 @@ class BinanceAPI:
             logger.error(f"Unexpected error getting futures balances: {e}")
             return {}
 
-    def withdraw_funds(
-        self,
-        asset: str,
-        amount: Decimal,
-        address: str,
-        network: Optional[str] = None,
-        address_tag: Optional[str] = None
-    ) -> Optional[Dict]:
-        """Withdrawal - kept for compatibility but will be blocked in bot."""
-        logger.warning(f"Withdrawal attempted for {asset} - should be blocked by bot")
-        return {"error": "Withdrawals are disabled for security"}
-
 
 # Keep TradingBot for compatibility
 class TradingBot:

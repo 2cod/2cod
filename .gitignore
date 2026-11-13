@@ -8,3 +8,5 @@ __pycache__/
 *.log
 logs/
 *.log.*
+bot_state.json
+audit.log
