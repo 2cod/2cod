@@ -589,7 +589,6 @@ class TelegramBot:
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle inline button callbacks for order confirmation."""
         query = update.callback_query
-        await query.answer()
         
         user_id = query.from_user.id
         if user_id != self.admin_id:
@@ -634,13 +633,18 @@ class TelegramBot:
         
         if is_terminal:
             # Use pop() to prevent race conditions (double-click protection)
+            # For terminal actions, answer now to acknowledge the button press
+            await query.answer()
             order = pending_orders.pop(order_id, None)
         else:
-            # For SL/TP adjustments, just get the order
+            # For SL/TP adjustments, just get the order (don't answer yet)
             order = pending_orders.get(order_id)
         
         if not order:
-            await query.answer("❌ Orden no encontrada", show_alert=True)
+            if not is_terminal:
+                await query.answer("❌ Orden no encontrada", show_alert=True)
+            else:
+                await query.answer("❌ Orden no encontrada", show_alert=True)
             return
         
         if time.time() > order['expires_at']:
@@ -692,30 +696,37 @@ class TelegramBot:
                 else:
                     order['take_profit'] = round(order['take_profit'] * 0.99, 4)
             
-            # Validate SL/TP relative to current price
+            # Validate SL/TP relative to current price - accumulate corrections
+            corrections = []
             price = order['current_price']
             if order['side'] == 'BUY':
                 if order['stop_loss'] >= price:
                     old_sl = order['stop_loss']
                     order['stop_loss'] = round(price * 0.98, 4)
                     logger.warning(f"SL auto-corrected for BUY {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be < price {price})")
-                    await query.answer(f"⚠️ SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser < precio {price})", show_alert=True)
+                    corrections.append(f"SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser < precio {price})")
                 if order['take_profit'] <= price:
                     old_tp = order['take_profit']
                     order['take_profit'] = round(price * 1.04, 4)
                     logger.warning(f"TP auto-corrected for BUY {order['symbol']}: {old_tp} -> {order['take_profit']} (must be > price {price})")
-                    await query.answer(f"⚠️ TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser > precio {price})", show_alert=True)
+                    corrections.append(f"TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser > precio {price})")
             else:
                 if order['stop_loss'] <= price:
                     old_sl = order['stop_loss']
                     order['stop_loss'] = round(price * 1.02, 4)
                     logger.warning(f"SL auto-corrected for SELL {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be > price {price})")
-                    await query.answer(f"⚠️ SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser > precio {price})", show_alert=True)
+                    corrections.append(f"SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser > precio {price})")
                 if order['take_profit'] >= price:
                     old_tp = order['take_profit']
                     order['take_profit'] = round(price * 0.96, 4)
                     logger.warning(f"TP auto-corrected for SELL {order['symbol']}: {old_tp} -> {order['take_profit']} (must be < price {price})")
-                    await query.answer(f"⚠️ TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser < precio {price})", show_alert=True)
+                    corrections.append(f"TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser < precio {price})")
+            
+            # Answer callback ONCE with all corrections
+            if corrections:
+                await query.answer("\n".join(["⚠️ " + c for c in corrections]), show_alert=True)
+            else:
+                await query.answer()
             
             # Update message
             await self._update_confirmation_message(query, order_id)
@@ -724,7 +735,7 @@ class TelegramBot:
         # Unknown action
         await query.answer("❌ Acción desconocida", show_alert=True)
 
-    async def _(self, query, order_id: str) -> None:
+    async def _update_confirmation_message(self, query, order_id: str) -> None:
         """Update the confirmation message with new SL/TP."""
         order = pending_orders[order_id]
         

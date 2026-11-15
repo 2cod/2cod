@@ -132,13 +132,6 @@ def create_mocked_bot(trading_enabled=True):
         bot.binance_api = mock_binance
         bot.trading_enabled = trading_enabled
         
-        # Workaround for production bug: method is named '_' but called as '_update_confirmation_message'
-        async def _update_confirmation_message_workaround(query, order_id):
-            # Call the actual '_' method
-            return await bot._(query, order_id)
-        
-        bot._update_confirmation_message = _update_confirmation_message_workaround
-        
         return bot, mock_binance
 
 
@@ -1027,6 +1020,157 @@ async def test_daily_loss_zero_base():
     return True
 
 
+async def test_sl_tp_handler_real():
+    """Test SL/TP handler with real _update_confirmation_message (not mocked).
+    Verifies:
+    - No AttributeError
+    - Message edited with new values
+    - query.answer called exactly once (even when both SL and TP corrected)
+    """
+    print("\n[TEST SL/TP Handler Real] Real handler without mocked _update_confirmation_message...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    # Test 1: sl|down without autocorrection
+    order_id = f"{int(time.time() * 1000)}_BUY_BTCUSDT"
+    pending_orders[order_id] = {
+        'side': 'BUY',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': 49000.0,
+        'take_profit': 52000.0,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 123,
+        'chat_id': 123456789
+    }
+    
+    update = MockUpdate().with_callback(f"sl|down|{order_id}")
+    # Only mock edit_message_text and answer, NOT _update_confirmation_message
+    update.callback_query.edit_message_text = AsyncMock()
+    update.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update, MockContext())
+    
+    order = pending_orders[order_id]
+    assert order['stop_loss'] == 48510.0, f"Expected SL=48510.0, got {order['stop_loss']}"
+    assert update.callback_query.answer.call_count == 1, f"Expected 1 answer call, got {update.callback_query.answer.call_count}"
+    assert update.callback_query.edit_message_text.called, "Message should be edited"
+    
+    print(f"  [OK] sl|down: answer called once, message edited, SL={order['stop_loss']}")
+    
+    pending_orders.clear()
+    
+    # Test 2: sl|up with autocorrection (SL >= price for BUY)
+    order_id2 = f"{int(time.time() * 1000)}_BUY_BTCUSDT"
+    pending_orders[order_id2] = {
+        'side': 'BUY',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': 50500.0,  # Will be autocorrected to 49000
+        'take_profit': 52000.0,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 124,
+        'chat_id': 123456789
+    }
+    
+    update2 = MockUpdate().with_callback(f"sl|up|{order_id2}")
+    update2.callback_query.edit_message_text = AsyncMock()
+    update2.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update2, MockContext())
+    
+    order2 = pending_orders[order_id2]
+    # SL should be corrected from 50500 * 1.01 = 51005 -> 49000 (2% below price)
+    expected_sl = round(50000.0 * 0.98, 4)
+    assert order2['stop_loss'] == expected_sl, f"Expected SL={expected_sl}, got {order2['stop_loss']}"
+    assert update2.callback_query.answer.call_count == 1, f"Expected 1 answer call, got {update2.callback_query.answer.call_count}"
+    # Should have alert=True since there was correction
+    answer_call = update2.callback_query.answer.call_args
+    assert answer_call[1].get('show_alert') == True, "Should show alert for correction"
+    assert update2.callback_query.edit_message_text.called, "Message should be edited"
+    
+    print(f"  [OK] sl|up with correction: answer called once with alert, SL corrected to {order2['stop_loss']}")
+    
+    pending_orders.clear()
+    
+    # Test 3: tp|down with both SL and TP corrected simultaneously
+    order_id3 = f"{int(time.time() * 1000)}_SELL_BTCUSDT"
+    pending_orders[order_id3] = {
+        'side': 'SELL',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': 49500.0,  # Will be corrected (must be > price for SELL)
+        'take_profit': 51000.0,  # Will be corrected (must be < price for SELL) - after 1% down = 50490, still >= 50000
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 125,
+        'chat_id': 123456789
+    }
+    
+    update3 = MockUpdate().with_callback(f"tp|down|{order_id3}")
+    update3.callback_query.edit_message_text = AsyncMock()
+    update3.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update3, MockContext())
+    
+    order3 = pending_orders[order_id3]
+    # Both should be corrected
+    expected_sl = round(50000.0 * 1.02, 4)  # 51000
+    expected_tp = round(50000.0 * 0.96, 4)  # 48000
+    assert order3['stop_loss'] == expected_sl, f"Expected SL={expected_sl}, got {order3['stop_loss']}"
+    assert order3['take_profit'] == expected_tp, f"Expected TP={expected_tp}, got {order3['take_profit']}"
+    # answer should be called exactly ONCE with both corrections
+    assert update3.callback_query.answer.call_count == 1, f"Expected 1 answer call, got {update3.callback_query.answer.call_count}"
+    answer_call = update3.callback_query.answer.call_args
+    assert answer_call[1].get('show_alert') == True, "Should show alert for corrections"
+    assert update3.callback_query.edit_message_text.called, "Message should be edited"
+    
+    print(f"  [OK] tp|down with dual correction: answer called once with alert, SL={order3['stop_loss']}, TP={order3['take_profit']}")
+    
+    pending_orders.clear()
+    
+    # Test 4: tp|up without correction
+    order_id4 = f"{int(time.time() * 1000)}_BUY_BTCUSDT"
+    pending_orders[order_id4] = {
+        'side': 'BUY',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': 49000.0,
+        'take_profit': 52000.0,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 126,
+        'chat_id': 123456789
+    }
+    
+    update4 = MockUpdate().with_callback(f"tp|up|{order_id4}")
+    update4.callback_query.edit_message_text = AsyncMock()
+    update4.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update4, MockContext())
+    
+    order4 = pending_orders[order_id4]
+    assert order4['take_profit'] == 52520.0, f"Expected TP=52520.0, got {order4['take_profit']}"
+    assert update4.callback_query.answer.call_count == 1, f"Expected 1 answer call, got {update4.callback_query.answer.call_count}"
+    # No correction, so no alert (show_alert defaults to False when not passed)
+    answer_call = update4.callback_query.answer.call_args
+    # kwargs is empty when no show_alert passed, which defaults to False
+    show_alert = answer_call[1].get('show_alert', False)
+    assert show_alert == False, f"Should not show alert when no correction, got {show_alert}"
+    assert update4.callback_query.edit_message_text.called, "Message should be edited"
+    
+    print(f"  [OK] tp|up without correction: answer called once without alert, TP={order4['take_profit']}")
+    
+    pending_orders.clear()
+    return True
+
+
 # =====================================================================
 # MAIN TEST RUNNER
 # =====================================================================
@@ -1043,6 +1187,7 @@ async def run_all_tests():
         ("TEST H - tp|down", test_h_tp_down),
         ("TEST I - tp|up", test_i_tp_up),
         ("TEST SL/TP Validation Reject", test_sl_tp_validation_rejects),
+        ("TEST SL/TP Handler Real", test_sl_tp_handler_real),
         ("TEST B Reinforced - stop blocks", test_b_reinforced_stop_blocks),
         ("TEST C Reinforced - expiry", test_c_reinforced_expiry),
         ("TEST Admin Only Behavior", test_admin_only_behavior),
