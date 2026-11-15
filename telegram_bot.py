@@ -947,11 +947,24 @@ class TelegramBot:
             
             if self.daily_loss_base is None:
                 # First measurement of the day: base = current_value - net_cash_flow
+                # CRITICAL: If total account value is 0 or query fails, do NOT save 0 as base.
+                # Block new entries (fail-closed) and alert.
+                if float(current_value) <= 0:
+                    logger.error("Total account value is 0 or negative - cannot establish daily loss base")
+                    self.daily_loss_pct = config.MAX_DAILY_LOSS_PCT
+                    self._save_state()
+                    return
                 self.daily_loss_base = float(current_value) - float(net_cash_flow)
                 self.daily_loss_pct = 0.0
             else:
                 # Adjust for cash flows: effective_start = base + deposits - withdrawals
                 effective_start = self.daily_loss_base + float(net_cash_flow)
+                # Guard against division by zero
+                if effective_start <= 0:
+                    logger.error("Effective start value is 0 or negative - fail closed")
+                    self.daily_loss_pct = config.MAX_DAILY_LOSS_PCT
+                    self._save_state()
+                    return
                 self.daily_loss_pct = max(0, (effective_start - float(current_value)) / effective_start * 100)
             
             self.daily_loss_pct = max(0, self.daily_loss_pct)
