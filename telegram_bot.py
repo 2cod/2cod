@@ -491,16 +491,16 @@ class TelegramBot:
         
         estimated_cost = quantity * current_price
         
-        # Calculate default SL/TP
-        sl_pct = config.STOP_LOSS_PCT
-        tp_pct = config.TAKE_PROFIT_PCT
-        
+        # Calculate default SL/TP only for BUY orders
         if side == "BUY":
+            sl_pct = config.STOP_LOSS_PCT
+            tp_pct = config.TAKE_PROFIT_PCT
             default_sl = round(current_price * (1 - sl_pct), 4)
             default_tp = round(current_price * (1 + tp_pct), 4)
         else:
-            default_sl = round(current_price * (1 + sl_pct), 4)
-            default_tp = round(current_price * (1 - tp_pct), 4)
+            # SELL in spot: no SL/TP (no shorts in spot)
+            default_sl = None
+            default_tp = None
         
         # Create pending order
         order_id = f"{int(time.time() * 1000)}_{side}_{symbol}"
@@ -523,7 +523,7 @@ class TelegramBot:
         self._audit_log_event("ORDER_INITIATED", f"side={side} symbol={symbol} qty={quantity} user={update.effective_user.id}")
     
     async def _send_confirmation(self, update: Update, order_id: str) -> None:
-        """Send confirmation message with inline buttons for SL/TP editing."""
+        """Send confirmation message with inline buttons for SL/TP editing (BUY only)."""
         order = pending_orders.get(order_id)
         if not order:
             return
@@ -531,34 +531,55 @@ class TelegramBot:
         side_emoji = "🟢" if order['side'] == "BUY" else "🔴"
         mode = "TESTNET" if not self.mode_real else "REAL"
         
-        text = (
-            f"{side_emoji} Confirmar orden {order['side']}\n"
-            f"Símbolo: {order['symbol']}\n"
-            f"Cantidad: {order['quantity']}\n"
-            f"Precio estimado: {order['current_price']} USDT\n"
-            f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
-            f"Stop Loss: {order['stop_loss']} USDT\n"
-            f"Take Profit: {order['take_profit']} USDT\n"
-            f"Modo: {mode}\n"
-            f"⏱ Expira en {CONFIRMATION_TIMEOUT}s\n\n"
-            f"Usa los botones para ajustar SL/TP y confirmar."
-        )
-        
-        # New pipe-delimited format: action|order_id|extra
-        keyboard = [
-            [
-                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
-                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl|down|{order_id}"),
-                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl|up|{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp|down|{order_id}"),
-                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp|up|{order_id}")
+        if order['side'] == "BUY":
+            text = (
+                f"{side_emoji} Confirmar orden {order['side']}\n"
+                f"Símbolo: {order['symbol']}\n"
+                f"Cantidad: {order['quantity']}\n"
+                f"Precio estimado: {order['current_price']} USDT\n"
+                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                f"Stop Loss: {order['stop_loss']} USDT\n"
+                f"Take Profit: {order['take_profit']} USDT\n"
+                f"Modo: {mode}\n"
+                f"⏱ Expira en {CONFIRMATION_TIMEOUT}s\n\n"
+                f"Usa los botones para ajustar SL/TP y confirmar."
+            )
+            
+            # BUY orders: show SL/TP buttons
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                ],
+                [
+                    InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl|down|{order_id}"),
+                    InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl|up|{order_id}")
+                ],
+                [
+                    InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp|down|{order_id}"),
+                    InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp|up|{order_id}")
+                ]
             ]
-        ]
+        else:
+            # SELL orders: no SL/TP, no buttons for them
+            text = (
+                f"{side_emoji} Confirmar orden {order['side']}\n"
+                f"Símbolo: {order['symbol']}\n"
+                f"Cantidad: {order['quantity']}\n"
+                f"Precio estimado: {order['current_price']} USDT\n"
+                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                f"Modo: {mode}\n"
+                f"⏱ Expira en {CONFIRMATION_TIMEOUT}s\n\n"
+                f"ℹ️ Las ventas en spot no tienen Stop Loss ni Take Profit."
+            )
+            
+            # SELL orders: only confirm/cancel
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                ]
+            ]
         
         reply_markup = InlineKeyboardMarkup(keyboard)
         
@@ -664,6 +685,11 @@ class TelegramBot:
         
         # SL/TP adjustments: action is "sl" or "tp", extra contains direction ("up" or "down")
         if action in ("sl", "tp"):
+            # SELL orders in spot don't have SL/TP
+            if order['side'] != "BUY":
+                await query.answer("ℹ️ SL/TP no aplica a ventas", show_alert=True)
+                return
+            
             adj_type = action
             direction = extra
             
@@ -692,28 +718,17 @@ class TelegramBot:
             # Validate SL/TP relative to current price - accumulate corrections
             corrections = []
             price = order['current_price']
-            if order['side'] == 'BUY':
-                if order['stop_loss'] >= price:
-                    old_sl = order['stop_loss']
-                    order['stop_loss'] = round(price * 0.98, 4)
-                    logger.warning(f"SL auto-corrected for BUY {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be < price {price})")
-                    corrections.append(f"SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser < precio {price})")
-                if order['take_profit'] <= price:
-                    old_tp = order['take_profit']
-                    order['take_profit'] = round(price * 1.04, 4)
-                    logger.warning(f"TP auto-corrected for BUY {order['symbol']}: {old_tp} -> {order['take_profit']} (must be > price {price})")
-                    corrections.append(f"TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser > precio {price})")
-            else:
-                if order['stop_loss'] <= price:
-                    old_sl = order['stop_loss']
-                    order['stop_loss'] = round(price * 1.02, 4)
-                    logger.warning(f"SL auto-corrected for SELL {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be > price {price})")
-                    corrections.append(f"SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser > precio {price})")
-                if order['take_profit'] >= price:
-                    old_tp = order['take_profit']
-                    order['take_profit'] = round(price * 0.96, 4)
-                    logger.warning(f"TP auto-corrected for SELL {order['symbol']}: {old_tp} -> {order['take_profit']} (must be < price {price})")
-                    corrections.append(f"TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser < precio {price})")
+            # Only BUY orders have SL/TP
+            if order['stop_loss'] >= price:
+                old_sl = order['stop_loss']
+                order['stop_loss'] = round(price * 0.98, 4)
+                logger.warning(f"SL auto-corrected for BUY {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be < price {price})")
+                corrections.append(f"SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser < precio {price})")
+            if order['take_profit'] <= price:
+                old_tp = order['take_profit']
+                order['take_profit'] = round(price * 1.04, 4)
+                logger.warning(f"TP auto-corrected for BUY {order['symbol']}: {old_tp} -> {order['take_profit']} (must be > price {price})")
+                corrections.append(f"TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser > precio {price})")
             
             # Answer callback ONCE with all corrections
             if corrections:
@@ -729,38 +744,60 @@ class TelegramBot:
         await query.answer("❌ Acción desconocida", show_alert=True)
 
     async def _update_confirmation_message(self, query, order_id: str) -> None:
-        """Update the confirmation message with new SL/TP."""
+        """Update the confirmation message with new SL/TP (BUY only)."""
         order = pending_orders[order_id]
         
         side_emoji = "🟢" if order['side'] == "BUY" else "🔴"
         mode = "TESTNET" if not self.mode_real else "REAL"
         
-        text = (
-            f"{side_emoji} Confirmar orden {order['side']}\n"
-            f"Símbolo: {order['symbol']}\n"
-            f"Cantidad: {order['quantity']}\n"
-            f"Precio estimado: {order['current_price']} USDT\n"
-            f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
-            f"Stop Loss: {order['stop_loss']} USDT\n"
-            f"Take Profit: {order['take_profit']} USDT\n"
-            f"Modo: {mode}\n"
-            f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s"
-        )
-        
-        keyboard = [
-            [
-                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm_{order_id}"),
-                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel_{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl_down_{order_id}"),
-                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl_up_{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp_down_{order_id}"),
-                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp_up_{order_id}")
+        if order['side'] == "BUY":
+            text = (
+                f"{side_emoji} Confirmar orden {order['side']}\n"
+                f"Símbolo: {order['symbol']}\n"
+                f"Cantidad: {order['quantity']}\n"
+                f"Precio estimado: {order['current_price']} USDT\n"
+                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                f"Stop Loss: {order['stop_loss']} USDT\n"
+                f"Take Profit: {order['take_profit']} USDT\n"
+                f"Modo: {mode}\n"
+                f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s"
+            )
+            
+            # BUY orders: show SL/TP buttons
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                ],
+                [
+                    InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl|down|{order_id}"),
+                    InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl|up|{order_id}")
+                ],
+                [
+                    InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp|down|{order_id}"),
+                    InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp|up|{order_id}")
+                ]
             ]
-        ]
+        else:
+            # SELL orders: no SL/TP, no buttons for them
+            text = (
+                f"{side_emoji} Confirmar orden {order['side']}\n"
+                f"Símbolo: {order['symbol']}\n"
+                f"Cantidad: {order['quantity']}\n"
+                f"Precio estimado: {order['current_price']} USDT\n"
+                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                f"Modo: {mode}\n"
+                f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s\n\n"
+                f"ℹ️ Las ventas en spot no tienen Stop Loss ni Take Profit."
+            )
+            
+            # SELL orders: only confirm/cancel
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                ]
+            ]
         
         reply_markup = InlineKeyboardMarkup(keyboard)
         

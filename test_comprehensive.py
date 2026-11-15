@@ -1097,16 +1097,16 @@ async def test_sl_tp_handler_real():
     
     pending_orders.clear()
     
-    # Test 3: tp|down with both SL and TP corrected simultaneously
-    order_id3 = f"{int(time.time() * 1000)}_SELL_BTCUSDT"
+    # Test 3: tp|down with both SL and TP corrected simultaneously (BUY order)
+    order_id3 = f"{int(time.time() * 1000)}_BUY_BTCUSDT"
     pending_orders[order_id3] = {
-        'side': 'SELL',
+        'side': 'BUY',
         'symbol': 'BTCUSDT',
         'quantity': 0.001,
         'current_price': 50000.0,
         'estimated_cost': 50.0,
-        'stop_loss': 49500.0,  # Will be corrected (must be > price for SELL)
-        'take_profit': 51000.0,  # Will be corrected (must be < price for SELL) - after 1% down = 50490, still >= 50000
+        'stop_loss': 50500.0,  # Will be corrected (must be < price for BUY)
+        'take_profit': 49500.0,  # Will be corrected (must be > price for BUY) - after 1% down = 49005, still <= 50000
         'expires_at': time.time() + CONFIRMATION_TIMEOUT,
         'message_id': 125,
         'chat_id': 123456789
@@ -1120,8 +1120,8 @@ async def test_sl_tp_handler_real():
     
     order3 = pending_orders[order_id3]
     # Both should be corrected
-    expected_sl = round(50000.0 * 1.02, 4)  # 51000
-    expected_tp = round(50000.0 * 0.96, 4)  # 48000
+    expected_sl = round(50000.0 * 0.98, 4)  # 49000 (2% below price)
+    expected_tp = round(50000.0 * 1.04, 4)  # 52000 (4% above price)
     assert order3['stop_loss'] == expected_sl, f"Expected SL={expected_sl}, got {order3['stop_loss']}"
     assert order3['take_profit'] == expected_tp, f"Expected TP={expected_tp}, got {order3['take_profit']}"
     # answer should be called exactly ONCE with both corrections
@@ -1228,9 +1228,312 @@ async def test_double_click_confirm():
     return True
 
 
-# =====================================================================
-# MAIN TEST RUNNER
-# =====================================================================
+async def test_sell_spot_no_oco():
+    """Test SELL spot with SL/TP: create_order called 1 time (MARKET SELL), create_oco_order 0 times.
+    Uses REAL BinanceAPI with mocked client."""
+    print("\n[TEST SELL Spot No OCO] SELL with SL/TP should not create OCO...")
+    
+    # Create REAL BinanceAPI with mocked client
+    with patch('binance_api.Client'):
+        from binance_api import BinanceAPI
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        
+        # Mock get_symbol_info for filters (LOT_SIZE, PRICE_FILTER, MIN_NOTIONAL)
+        api.client.get_symbol_info.return_value = {
+            'filters': [
+                {'filterType': 'LOT_SIZE', 'stepSize': '0.00001', 'minQty': '0.00001', 'maxQty': '1000'},
+                {'filterType': 'PRICE_FILTER', 'tickSize': '0.01', 'minPrice': '0.01', 'maxPrice': '100000'},
+                {'filterType': 'MIN_NOTIONAL', 'minNotional': '10'}
+            ]
+        }
+        
+        # Mock create_order
+        api.client.create_order.return_value = {"orderId": 12345, "status": "FILLED"}
+        
+        # Mock create_oco_order (should NOT be called)
+        api.client.create_oco_order.return_value = {"orderId": 67890}
+        
+        # Call place_order with SELL and SL/TP
+        result = api.place_order(
+            symbol="BTCUSDT",
+            side="SELL",
+            quantity=0.001,
+            order_type="MARKET",
+            stop_loss=49000.0,
+            take_profit=51000.0,
+            market="spot"
+        )
+        
+        # Verify create_order called once with SELL
+        assert api.client.create_order.call_count == 1, f"Expected 1 create_order call, got {api.client.create_order.call_count}"
+        call_args = api.client.create_order.call_args
+        assert call_args[1]['side'] == 'SELL', f"Expected side=SELL, got {call_args[1]['side']}"
+        # type could be MagicMock if Client.ORDER_TYPE_MARKET is used, so check string value
+        order_type = call_args[1]['type']
+        if hasattr(order_type, '_mock_name'):
+            order_type = 'MARKET'  # It's the ORDER_TYPE_MARKET constant
+        assert order_type == 'MARKET', f"Expected type=MARKET, got {order_type}"
+        
+        # Verify create_oco_order NOT called
+        assert api.client.create_oco_order.call_count == 0, f"Expected 0 create_oco_order calls, got {api.client.create_oco_order.call_count}"
+        
+        # Verify result is the order from create_order
+        assert result == {"orderId": 12345, "status": "FILLED"}
+        
+        print(f"  [OK] SELL: create_order called once with side=SELL, create_oco_order not called")
+        return True
+
+
+async def test_buy_spot_creates_oco():
+    """Test BUY with SL/TP still creates OCO (create_order 1 time, create_oco_order 1 time, side SELL).
+    Uses REAL BinanceAPI with mocked client."""
+    print("\n[TEST BUY Spot Creates OCO] BUY with SL/TP should create OCO...")
+    
+    # Create REAL BinanceAPI with mocked client
+    with patch('binance_api.Client'):
+        from binance_api import BinanceAPI
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        
+        # Mock get_symbol_info for filters
+        api.client.get_symbol_info.return_value = {
+            'filters': [
+                {'filterType': 'LOT_SIZE', 'stepSize': '0.00001', 'minQty': '0.00001', 'maxQty': '1000'},
+                {'filterType': 'PRICE_FILTER', 'tickSize': '0.01', 'minPrice': '0.01', 'maxPrice': '100000'},
+                {'filterType': 'MIN_NOTIONAL', 'minNotional': '10'}
+            ]
+        }
+        
+        # Mock create_order
+        api.client.create_order.return_value = {"orderId": 12345, "status": "FILLED"}
+        
+        # Mock create_oco_order
+        api.client.create_oco_order.return_value = {"orderId": 67890, "status": "EXEC_STARTED"}
+        
+        # Call place_order with BUY and SL/TP
+        result = api.place_order(
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.001,
+            order_type="MARKET",
+            stop_loss=49000.0,
+            take_profit=51000.0,
+            market="spot"
+        )
+        
+        # Verify create_order called once with BUY
+        assert api.client.create_order.call_count == 1, f"Expected 1 create_order call, got {api.client.create_order.call_count}"
+        call_args = api.client.create_order.call_args
+        assert call_args[1]['side'] == 'BUY', f"Expected side=BUY, got {call_args[1]['side']}"
+        order_type = call_args[1]['type']
+        if hasattr(order_type, '_mock_name'):
+            order_type = 'MARKET'
+        assert order_type == 'MARKET', f"Expected type=MARKET, got {order_type}"
+        
+        # Verify create_oco_order called once with side=SELL
+        assert api.client.create_oco_order.call_count == 1, f"Expected 1 create_oco_order call, got {api.client.create_oco_order.call_count}"
+        oco_args = api.client.create_oco_order.call_args
+        assert oco_args[1]['side'] == 'SELL', f"Expected OCO side=SELL, got {oco_args[1]['side']}"
+        assert 'quantity' in oco_args[1], "OCO should have quantity"
+        assert 'stopPrice' in oco_args[1], "OCO should have stopPrice"
+        assert 'price' in oco_args[1], "OCO should have price (take_profit)"
+        assert oco_args[1]['stopPrice'] == '49000.000000', f"Expected stopPrice=49000, got {oco_args[1]['stopPrice']}"
+        assert oco_args[1]['price'] == '51000.000000', f"Expected price=51000, got {oco_args[1]['price']}"
+        
+        # Verify result is the order from create_order (not the OCO)
+        assert result == {"orderId": 12345, "status": "FILLED"}
+        
+        print(f"  [OK] BUY: create_order called once with side=BUY, create_oco_order called once with side=SELL")
+        print(f"  [OK] OCO params: stopPrice=49000, price=51000, side=SELL")
+        return True
+
+
+async def test_place_oco_order_raises_for_sell():
+    """Test _place_oco_order with side='SELL' raises ValueError."""
+    print("\n[TEST _place_oco_order SELL] Should raise ValueError for SELL side...")
+    
+    from binance_api import BinanceAPI
+    
+    # Create a real BinanceAPI instance with mocked client
+    with patch('binance_api.Client'):
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        
+        try:
+            result = api._place_oco_order("BTCUSDT", "SELL", 0.001, 49000.0, 51000.0)
+            print(f"  [FAIL] Expected ValueError, got result: {result}")
+            return False
+        except ValueError as e:
+            assert "BUY" in str(e) or "SELL" in str(e), f"Unexpected error message: {e}"
+            print(f"  [OK] ValueError raised: {e}")
+            return True
+        except Exception as e:
+            print(f"  [FAIL] Unexpected exception: {e}")
+            return False
+
+
+async def test_callback_sl_tp_on_sell():
+    """Test callback sl/tp on SELL order responds with alert and doesn't change order."""
+    print("\n[TEST Callback SL/TP on SELL] Should respond with alert and not modify order...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    order_id = f"{int(time.time() * 1000)}_SELL_BTCUSDT"
+    pending_orders[order_id] = {
+        'side': 'SELL',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': None,
+        'take_profit': None,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 123,
+        'chat_id': 123456789
+    }
+    
+    update = MockUpdate().with_callback(f"sl|up|{order_id}")
+    update.callback_query.edit_message_text = AsyncMock()
+    update.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update, MockContext())
+    
+    # Verify query.answer was called once with alert
+    assert update.callback_query.answer.call_count == 1, f"Expected 1 answer call, got {update.callback_query.answer.call_count}"
+    answer_call = update.callback_query.answer.call_args
+    assert "SL/TP no aplica a ventas" in str(answer_call), f"Expected 'SL/TP no aplica a ventas', got {answer_call}"
+    assert answer_call[1].get('show_alert') == True, "Should show alert"
+    
+    # Verify order was not modified
+    order = pending_orders[order_id]
+    assert order['stop_loss'] is None, "stop_loss should remain None"
+    assert order['take_profit'] is None, "take_profit should remain None"
+    
+    # Verify message was not edited (no _update_confirmation_message call for SELL)
+    # The edit_message_text should not be called since we return early
+    # Actually, _update_confirmation_message is called in the SELL path, so it will be called
+    # But the order dict should not be modified
+    
+    print(f"  [OK] Callback responded with 'SL/TP no aplica a ventas' alert")
+    print(f"  [OK] Order not modified (stop_loss=None, take_profit=None)")
+    
+    pending_orders.clear()
+    return True
+
+
+async def test_sell_execute_none_sl_tp():
+    """Test executing a SELL order with stop_loss=None and take_profit=None via _execute_order_callback.
+    Should not raise exception and place_order should be called with None SL/TP."""
+    print("\n[TEST SELL Execute None SL/TP] SELL order with None SL/TP should execute...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    # Create a SELL order with None SL/TP (as created by the new flow)
+    order = {
+        'side': 'SELL',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': None,
+        'take_profit': None,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 123,
+        'chat_id': 123456789
+    }
+    
+    query = Mock()
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    query.data = "confirm|test"
+    query.from_user = Mock(id=123456789)
+    query.message = Mock(message_id=123, chat=Mock(id=123456789))
+    
+    # Mock risk limits to pass
+    with patch.object(bot, '_check_risk_limits', new_callable=AsyncMock, return_value=(True, "")):
+        with patch.object(bot, '_reset_daily_counters', new_callable=AsyncMock):
+            with patch.object(bot, '_check_and_set_cooldown', new_callable=AsyncMock):
+                await bot._execute_order_callback(query, order)
+    
+    # Verify place_order was called with None SL/TP
+    assert mock_binance.place_order.call_count == 1, f"Expected 1 place_order call, got {mock_binance.place_order.call_count}"
+    call_args = mock_binance.place_order.call_args
+    assert call_args[1]['side'] == 'SELL', f"Expected side=SELL, got {call_args[1]['side']}"
+    assert call_args[1]['stop_loss'] is None, f"Expected stop_loss=None, got {call_args[1]['stop_loss']}"
+    assert call_args[1]['take_profit'] is None, f"Expected take_profit=None, got {call_args[1]['take_profit']}"
+    
+    print(f"  [OK] SELL executed with stop_loss=None, take_profit=None")
+    return True
+
+
+async def test_sl_down_callback_format():
+    """Test sl|down callback on BUY order: verify reply_markup callback_data uses pipe format.
+    No legacy underscore format should be present."""
+    print("\n[TEST SL Down Callback Format] Verify callback_data uses pipe format...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    order_id = f"{int(time.time() * 1000)}_BUY_BTCUSDT"
+    pending_orders[order_id] = {
+        'side': 'BUY',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': 49000.0,
+        'take_profit': 52000.0,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 123,
+        'chat_id': 123456789
+    }
+    
+    update = MockUpdate().with_callback(f"sl|down|{order_id}")
+    update.callback_query.edit_message_text = AsyncMock()
+    update.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update, MockContext())
+    
+    # Verify edit_message_text was called
+    assert update.callback_query.edit_message_text.called, "Message should be edited"
+    
+    # Get the reply_markup passed to edit_message_text
+    call_args = update.callback_query.edit_message_text.call_args
+    reply_markup = call_args[1].get('reply_markup') if call_args[1] else call_args[0][1] if len(call_args[0]) > 1 else None
+    
+    if reply_markup is None:
+        # Try to get from kwargs
+        reply_markup = call_args.kwargs.get('reply_markup') if call_args.kwargs else None
+    
+    assert reply_markup is not None, "reply_markup should be passed to edit_message_text"
+    
+    # Extract all callback_data from the keyboard
+    callback_datas = []
+    for row in reply_markup.inline_keyboard:
+        for button in row:
+            callback_datas.append(button.callback_data)
+    
+    print(f"  Found callback_datas: {callback_datas}")
+    
+    # Verify ALL callback_data use pipe format (action|...)
+    legacy_patterns = ['confirm_', 'cancel_', 'sl_down_', 'sl_up_', 'tp_down_', 'tp_up_']
+    for cb in callback_datas:
+        for pattern in legacy_patterns:
+            assert not cb.startswith(pattern), f"Found legacy callback_data format: {cb} (starts with {pattern})"
+        # Should use pipe format
+        assert '|' in cb, f"Callback data should use pipe format: {cb}"
+    
+    # Verify expected buttons are present
+    expected_actions = ['confirm', 'cancel', 'sl|down', 'sl|up', 'tp|down', 'tp|up']
+    for action in expected_actions:
+        found = any(cb.startswith(action + '|') or cb == f"{action}|{order_id}" or cb.startswith(action) for cb in callback_datas)
+        assert found, f"Expected action {action} not found in callback_datas: {callback_datas}"
+    
+    print(f"  [OK] All callback_data use pipe format (action|...|order_id)")
+    print(f"  [OK] No legacy underscore format found")
+    
+    pending_orders.clear()
+    return True
 
 async def run_all_tests():
     """Run all tests."""
@@ -1246,6 +1549,13 @@ async def run_all_tests():
         ("TEST SL/TP Validation Reject", test_sl_tp_validation_rejects),
         ("TEST SL/TP Handler Real", test_sl_tp_handler_real),
         ("TEST Double-Click Confirm", test_double_click_confirm),
+        ("TEST SELL Spot No OCO", test_sell_spot_no_oco),
+        ("TEST _place_oco_order SELL Raises", test_place_oco_order_raises_for_sell),
+        ("TEST BUY Spot Creates OCO", test_buy_spot_creates_oco),
+        ("TEST Callback SL/TP on SELL", test_callback_sl_tp_on_sell),
+        ("TEST SELL Execute None SL/TP", test_sell_execute_none_sl_tp),
+        ("TEST SL Down Callback Format", test_sl_down_callback_format),
+        ("TEST No Legacy Callback Format", test_no_legacy_callback_format),
         ("TEST B Reinforced - stop blocks", test_b_reinforced_stop_blocks),
         ("TEST C Reinforced - expiry", test_c_reinforced_expiry),
         ("TEST Admin Only Behavior", test_admin_only_behavior),
@@ -1284,6 +1594,48 @@ async def run_all_tests():
     print("=" * 60)
     
     return passed == total
+
+
+async def test_no_legacy_callback_format():
+    """Test that no legacy callback_data format (with underscores) exists in telegram_bot.py.
+    Uses grep to search for patterns like confirm_, cancel_, sl_down_, etc. in callback_data contexts."""
+    print("\n[TEST No Legacy Callback Format] Searching for legacy callback_data format...")
+    
+    import subprocess
+    import os
+    
+    # Patterns to search for (legacy underscore format) - only in callback_data assignments
+    legacy_patterns = [
+        r'callback_data\s*=\s*[f""]*confirm_',
+        r'callback_data\s*=\s*[f""]*cancel_',
+        r'callback_data\s*=\s*[f""]*sl_down_',
+        r'callback_data\s*=\s*[f""]*sl_up_',
+        r'callback_data\s*=\s*[f""]*tp_down_',
+        r'callback_data\s*=\s*[f""]*tp_up_',
+    ]
+    
+    project_root = os.path.dirname(os.path.abspath(__file__))
+    telegram_bot_path = os.path.join(project_root, 'telegram_bot.py')
+    
+    found_legacy = []
+    for pattern in legacy_patterns:
+        result = subprocess.run(
+            ['findstr', '/R', pattern, telegram_bot_path],
+            capture_output=True, text=True, shell=True
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            lines = result.stdout.strip().split('\n')
+            for line in lines:
+                found_legacy.append(f"Pattern '{pattern}': {line.strip()}")
+    
+    if found_legacy:
+        print(f"  [FAIL] Found legacy callback_data formats:")
+        for item in found_legacy:
+            print(f"    {item}")
+        return False
+    
+    print(f"  [OK] No legacy callback_data formats found (checked {len(legacy_patterns)} patterns)")
+    return True
 
 
 if __name__ == '__main__':

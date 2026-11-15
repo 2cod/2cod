@@ -342,9 +342,14 @@ class BinanceAPI:
             
             logger.info(f"Order placed: {order}")
             
-            # Place OCO for stop loss / take profit on spot market orders
+            # Place OCO for stop loss / take profit on spot market orders (BUY only)
             if market == "spot" and order_type == "MARKET" and (stop_loss or take_profit):
-                self._place_oco_order(symbol, side, adj_qty, stop_loss, take_profit)
+                if side == "BUY":
+                    self._place_oco_order(symbol, side, adj_qty, stop_loss, take_profit)
+                else:
+                    # SELL in spot: no OCO (no shorts in spot). Ignore SL/TP.
+                    if stop_loss or take_profit:
+                        logger.warning(f"Ignoring stop_loss/take_profit for SELL spot order on {symbol}")
             
             return order
             
@@ -366,11 +371,13 @@ class BinanceAPI:
         stop_loss: Optional[float],
         take_profit: Optional[float]
     ) -> Optional[Dict]:
-        """Place OCO order for stop loss and take profit (spot only)."""
+        """Place OCO order for stop loss and take profit (spot only, BUY only)."""
+        if side != "BUY":
+            raise ValueError("_place_oco_order only supports BUY side (SELL OCO for long protection)")
+        
         try:
             # For BUY orders: stop_loss is SELL stop, take_profit is SELL limit
-            # For SELL orders: stop_loss is BUY stop, take_profit is BUY limit
-            oco_side = "SELL" if side == "BUY" else "BUY"
+            oco_side = "SELL"
             
             params = {
                 'symbol': symbol,
