@@ -696,14 +696,26 @@ class TelegramBot:
             price = order['current_price']
             if order['side'] == 'BUY':
                 if order['stop_loss'] >= price:
+                    old_sl = order['stop_loss']
                     order['stop_loss'] = round(price * 0.98, 4)
+                    logger.warning(f"SL auto-corrected for BUY {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be < price {price})")
+                    await query.answer(f"⚠️ SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser < precio {price})", show_alert=True)
                 if order['take_profit'] <= price:
+                    old_tp = order['take_profit']
                     order['take_profit'] = round(price * 1.04, 4)
+                    logger.warning(f"TP auto-corrected for BUY {order['symbol']}: {old_tp} -> {order['take_profit']} (must be > price {price})")
+                    await query.answer(f"⚠️ TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser > precio {price})", show_alert=True)
             else:
                 if order['stop_loss'] <= price:
+                    old_sl = order['stop_loss']
                     order['stop_loss'] = round(price * 1.02, 4)
+                    logger.warning(f"SL auto-corrected for SELL {order['symbol']}: {old_sl} -> {order['stop_loss']} (must be > price {price})")
+                    await query.answer(f"⚠️ SL autocorregido: {old_sl} -> {order['stop_loss']} (debe ser > precio {price})", show_alert=True)
                 if order['take_profit'] >= price:
+                    old_tp = order['take_profit']
                     order['take_profit'] = round(price * 0.96, 4)
+                    logger.warning(f"TP auto-corrected for SELL {order['symbol']}: {old_tp} -> {order['take_profit']} (must be < price {price})")
+                    await query.answer(f"⚠️ TP autocorregido: {old_tp} -> {order['take_profit']} (debe ser < precio {price})", show_alert=True)
             
             # Update message
             await self._update_confirmation_message(query, order_id)
@@ -824,9 +836,7 @@ class TelegramBot:
                 await query.edit_message_text(f"❌ Error: {err}")
                 self._audit_log("ORDER_FAILED", order['symbol'], order['side'], order['quantity'], "FAILED", err)
         except Exception as e:
-            print(f"DEBUG _execute_order_callback: EXCEPTION: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.exception("Error en _execute_order_callback")
     
     async def _check_and_set_cooldown(self, symbol: str) -> None:
         """Check if a stop loss was filled recently and set cooldown if so."""
