@@ -478,7 +478,7 @@ class TelegramBot:
             return
         
         # Get current price for estimation
-        current_price = self.binance_api.get_current_price(symbol)
+        current_price = await self.binance_api.get_current_price(symbol)
         if not current_price:
             await update.message.reply_text(f"No se pudo obtener precio para {symbol}")
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "no_price")
@@ -539,18 +539,19 @@ class TelegramBot:
             f"Usa los botones para ajustar SL/TP y confirmar."
         )
         
+        # New pipe-delimited format: action|order_id|extra
         keyboard = [
             [
-                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm_{order_id}"),
-                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel_{order_id}")
+                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
             ],
             [
-                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl_down_{order_id}"),
-                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl_up_{order_id}")
+                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl|down|{order_id}"),
+                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl|up|{order_id}")
             ],
             [
-                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp_down_{order_id}"),
-                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp_up_{order_id}")
+                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp|down|{order_id}"),
+                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp|up|{order_id}")
             ]
         ]
         
@@ -566,8 +567,8 @@ class TelegramBot:
     async def _expire_order(self, order_id: str) -> None:
         """Clean up expired order."""
         await asyncio.sleep(CONFIRMATION_TIMEOUT)
-        if order_id in pending_orders:
-            order = pending_orders[order_id]
+        order = pending_orders.pop(order_id, None)
+        if order:
             try:
                 await self.application.bot.edit_message_text(
                     chat_id=order['chat_id'],
@@ -577,8 +578,9 @@ class TelegramBot:
             except Exception:
                 pass
             self._audit_log("ORDER_EXPIRED", order['symbol'], order['side'], order['quantity'], "EXPIRED")
-            del pending_orders[order_id]
-    
+
+    # ==================== CALLBACK HANDLER ====================
+
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle inline button callbacks for order confirmation."""
         query = update.callback_query
@@ -594,12 +596,43 @@ class TelegramBot:
         if not data:
             return
         
-        # Parse callback data
-        if '_' not in data:
+        # Parse callback data: action|direction|order_id for SL/TP, action|order_id for confirm/cancel
+        if '|' not in data:
+            await query.answer("❌ Formato inválido", show_alert=True)
             return
         
-        action, order_id = data.split('_', 1)
-        order = pending_orders.get(order_id)
+        parts = data.split('|')
+        action = parts[0]
+        
+        if action in ("confirm", "cancel"):
+            # Format: confirm|order_id or cancel|order_id
+            if len(parts) != 2:
+                await query.answer("❌ Formato inválido", show_alert=True)
+                return
+            order_id = parts[1]
+            extra = None
+        elif action in ("sl", "tp"):
+            # Format: sl|up|order_id or tp|down|order_id
+            if len(parts) != 3:
+                await query.answer("❌ Formato inválido", show_alert=True)
+                return
+            direction = parts[1]
+            order_id = parts[2]
+            extra = direction  # Store direction in extra for SL/TP handling
+        else:
+            await query.answer("❌ Acción desconocida", show_alert=True)
+            return
+        
+        # For SL/TP adjustments, we need to GET the order (not pop) since it's not terminal
+        # For confirm/cancel/expire, we POP to prevent race conditions
+        is_terminal = action in ("confirm", "cancel")
+        
+        if is_terminal:
+            # Use pop() to prevent race conditions (double-click protection)
+            order = pending_orders.pop(order_id, None)
+        else:
+            # For SL/TP adjustments, just get the order
+            order = pending_orders.get(order_id)
         
         if not order:
             await query.answer("❌ Orden no encontrada", show_alert=True)
@@ -607,28 +640,37 @@ class TelegramBot:
         
         if time.time() > order['expires_at']:
             await query.answer("⏰ Expirada", show_alert=True)
-            del pending_orders[order_id]
+            # Pop expired order
+            pending_orders.pop(order_id, None)
+            self._audit_log("ORDER_EXPIRED", order['symbol'], order['side'], order['quantity'], "EXPIRED")
             return
         
         if action == "cancel":
-            del pending_orders[order_id]
-            await query.edit_message_text("❌ Cancelada")
             self._audit_log("ORDER_CANCELLED", order['symbol'], order['side'], order['quantity'], "CANCELLED")
+            await query.edit_message_text("❌ Cancelada")
             return
         
         if action == "confirm":
             await query.edit_message_text("⏳ Ejecutando...")
-            await self._execute_order_callback(query, order_id)
+            await self._execute_order_callback(query, order)
             return
         
-        # SL/TP adjustments
-        if data.startswith(('sl_', 'tp_')):
-            parts = data.split('_')
-            adj_type = parts[0]  # sl or tp
-            direction = parts[1]  # up or down
-            oid = '_'.join(parts[2:])
+        if action == "confirm":
+            await query.edit_message_text("⟳ Ejecutando...")
+            await self._execute_order_callback(query, order)
+            return
+        
+        # SL/TP adjustments: action is "sl" or "tp", extra contains direction ("up" or "down")
+        if action in ("sl", "tp"):
+            adj_type = action
+            direction = extra
             
-            order = pending_orders.get(oid)
+            if not adj_type or not direction or direction not in ("up", "down"):
+                await query.answer("❌ Formato inválido", show_alert=True)
+                return
+            
+            # For SL/TP adjustments, we GET the order (not pop) since it's not terminal
+            order = pending_orders.get(order_id)
             if not order:
                 await query.answer("❌ No encontrada", show_alert=True)
                 return
@@ -660,8 +702,12 @@ class TelegramBot:
             
             # Update message
             await self._update_confirmation_message(query, order_id)
-    
-    async def _update_confirmation_message(self, query, order_id: str) -> None:
+            return
+        
+        # Unknown action
+        await query.answer("❌ Acción desconocida", show_alert=True)
+
+    async def _(self, query, order_id: str) -> None:
         """Update the confirmation message with new SL/TP."""
         order = pending_orders[order_id]
         
@@ -702,27 +748,21 @@ class TelegramBot:
         except Exception:
             pass
     
-    async def _execute_order_callback(self, query, order_id: str) -> None:
-        """Execute the confirmed order with re-validation of all limits."""
-        order = pending_orders.get(order_id)
-        if not order:
-            await query.edit_message_text("❌ Orden no encontrada")
-            return
-        
+    async def _execute_order_callback(self, query, order: Dict) -> None:
+        """Execute the confirmed order with re-validation of all limits.
+        Receives the order dict (already popped from pending_orders)."""
         # RE-VALIDATE ALL LIMITS JUST BEFORE EXECUTION
         risk_check = await self._check_risk_limits(order['side'], order['symbol'], order['quantity'])
         if not risk_check[0]:
             await query.edit_message_text(f"🚫 Límite de riesgo (re-validación): {risk_check[1]}")
             self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", risk_check[1])
-            del pending_orders[order_id]
             return
         
         # Re-check price for slippage
-        current_price = self.binance_api.get_current_price(order['symbol'])
+        current_price = await self.binance_api.get_current_price(order['symbol'])
         if not current_price:
             await query.edit_message_text("❌ No se pudo obtener precio actual")
             self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "no_price_revalidate")
-            del pending_orders[order_id]
             return
         
         # Slippage check
@@ -732,13 +772,20 @@ class TelegramBot:
                 f"🚫 Precio cambió {change_pct:.2f}% > {config.PRICE_SLIPPAGE_PCT}%. Cancelado."
             )
             self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", f"slippage_{change_pct:.2f}%")
-            del pending_orders[order_id]
             return
         
         # Execute order
+        # Check trading_enabled flag
+        if not self.trading_enabled:
+            await query.edit_message_text("🛑 Trading desactivado. Envía /reanudar para activar.")
+            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "trading_disabled")
+            return
+        
         await query.edit_message_text("⏳ Ejecutando orden...")
         
-        result = self.binance_api.place_order(
+        # place_order is synchronous, run in thread pool
+        result = await asyncio.to_thread(
+            self.binance_api.place_order,
             symbol=order['symbol'],
             side=order['side'],
             quantity=order['quantity'],
@@ -767,8 +814,6 @@ class TelegramBot:
             err = result.get('error', 'Error') if result else 'Error'
             await query.edit_message_text(f"❌ Error: {err}")
             self._audit_log("ORDER_FAILED", order['symbol'], order['side'], order['quantity'], "FAILED", err)
-        
-        del pending_orders[order_id]
     
     async def _check_and_set_cooldown(self, symbol: str) -> None:
         """Check if a stop loss was filled recently and set cooldown if so."""
@@ -801,7 +846,7 @@ class TelegramBot:
                 return False, f"Pérdida diaria {self.daily_loss_pct:.2f}% ≥ límite {config.MAX_DAILY_LOSS_PCT}%"
             
             # 2. Check max order size
-            current_price = self.binance_api.get_current_price(symbol)
+            current_price = await self.binance_api.get_current_price(symbol)
             if not current_price:
                 return False, "No se pudo obtener precio actual"
             
@@ -1015,133 +1060,3 @@ class TelegramBot:
 
     # /invest removed (alias of /buy)
     # /withdraw removed
-
-    # ==================== CALLBACK HANDLER ====================
-    
-    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Handle inline button callbacks for order confirmation."""
-        query = update.callback_query
-        await query.answer()
-        
-        user_id = query.from_user.id
-        if user_id != self.admin_id:
-            await query.answer("🚫 Solo el administrador", show_alert=True)
-            self._audit_log("UNAUTHORIZED_CALLBACK", "", "", 0, "REJECTED", f"user={user_id}")
-            return
-        
-        data = query.data
-        if not data:
-            return
-        
-        # Parse callback data
-        if '_' not in data:
-            return
-        
-        action, order_id = data.split('_', 1)
-        order = pending_orders.get(order_id)
-        
-        if not order:
-            await query.answer("❌ Orden no encontrada", show_alert=True)
-            return
-        
-        if time.time() > order['expires_at']:
-            await query.answer("⏰ Expirada", show_alert=True)
-            del pending_orders[order_id]
-            return
-        
-        if action == "cancel":
-            del pending_orders[order_id]
-            await query.edit_message_text("❌ Cancelada")
-            self._audit_log("ORDER_CANCELLED", order['symbol'], order['side'], order['quantity'], "CANCELLED")
-            return
-        
-        if action == "confirm":
-            await query.edit_message_text("⏳ Ejecutando...")
-            await self._execute_order_callback(query, order_id)
-            return
-        
-        # SL/TP adjustments
-        if data.startswith(('sl_', 'tp_')):
-            parts = data.split('_')
-            adj_type = parts[0]  # sl or tp
-            direction = parts[1]  # up or down
-            oid = '_'.join(parts[2:])
-            
-            order = pending_orders.get(oid)
-            if not order:
-                await query.answer("❌ No encontrada", show_alert=True)
-                return
-            
-            step = 0.01  # 1%
-            if adj_type == 'sl':
-                if direction == 'up':
-                    order['stop_loss'] = round(order['stop_loss'] * 1.01, 4)
-                else:
-                    order['stop_loss'] = round(order['stop_loss'] * 0.99, 4)
-            elif adj_type == 'tp':
-                if direction == 'up':
-                    order['take_profit'] = round(order['take_profit'] * 1.01, 4)
-                else:
-                    order['take_profit'] = round(order['take_profit'] * 0.99, 4)
-            
-            # Validate SL/TP relative to current price
-            price = order['current_price']
-            if order['side'] == 'BUY':
-                if order['stop_loss'] >= price:
-                    order['stop_loss'] = round(price * 0.98, 4)
-                if order['take_profit'] <= price:
-                    order['take_profit'] = round(price * 1.04, 4)
-            else:
-                if order['stop_loss'] <= price:
-                    order['stop_loss'] = round(price * 1.02, 4)
-                if order['take_profit'] >= price:
-                    order['take_profit'] = round(price * 0.96, 4)
-            
-            # Update message
-            await self._update_confirmation_message(query, order_id)
-    
-    async def _update_confirmation_message(self, query, order_id: str) -> None:
-        """Update the confirmation message with new SL/TP."""
-        order = pending_orders[order_id]
-        
-        side_emoji = "🟢" if order['side'] == "BUY" else "🔴"
-        mode = "TESTNET" if not self.mode_real else "REAL"
-        
-        text = (
-            f"{side_emoji} Confirmar orden {order['side']}\n"
-            f"Símbolo: {order['symbol']}\n"
-            f"Cantidad: {order['quantity']}\n"
-            f"Precio estimado: {order['current_price']} USDT\n"
-            f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
-            f"Stop Loss: {order['stop_loss']} USDT\n"
-            f"Take Profit: {order['take_profit']} USDT\n"
-            f"Modo: {mode}\n"
-            f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s"
-        )
-        
-        keyboard = [
-            [
-                InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm_{order_id}"),
-                InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel_{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl_down_{order_id}"),
-                InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl_up_{order_id}")
-            ],
-            [
-                InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp_down_{order_id}"),
-                InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp_up_{order_id}")
-            ]
-        ]
-        
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        
-        try:
-            await query.edit_message_text(text, reply_markup=reply_markup)
-        except Exception:
-            pass
-
-
-if __name__ == "__main__":
-    bot = TelegramBot(trading_enabled=False)
-    bot.application.run_polling()

@@ -544,6 +544,35 @@ except Exception as e:
     print(f"  [FAIL] {e}")
     sys.exit(1)
 
+# Test 26: No duplicate method definitions in TelegramBot
+print("\n[TEST 26] No duplicate method definitions in TelegramBot...")
+try:
+    import telegram_bot
+    import inspect
+    
+    source = inspect.getsource(telegram_bot.TelegramBot)
+    
+    # Find all method definitions
+    import re
+    method_defs = re.findall(r'^\s{4}async def (\w+)', source, re.MULTILINE)
+    
+    # Check for duplicates
+    seen = set()
+    duplicates = []
+    for method in method_defs:
+        if method in seen:
+            duplicates.append(method)
+        else:
+            seen.add(method)
+    
+    if duplicates:
+        print(f"  [FAIL] Duplicate methods found: {duplicates}")
+        sys.exit(1)
+    
+except Exception as e:
+    print(f"  [FAIL] {e}")
+    sys.exit(1)
+
 print("\n" + "=" * 60)
 print("ALL SECURITY TESTS PASSED [OK]")
 print("=" * 60)
@@ -567,4 +596,5 @@ print("  - max_open_positions with position definition")
 print("  - Daily loss adjusts for deposits/withdrawals")
 print("  - Audit log for all events with mode prefix")
 print("  - Fail-closed on limit calculation errors")
+print("  - No duplicate method definitions")
 print("=" * 60)
