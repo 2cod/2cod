@@ -186,14 +186,16 @@ class BinanceAPI:
             return None
 
     def get_all_balances(self) -> Dict[str, Decimal]:
-        """Returns all non-zero balances for the account."""
+        """Returns all non-zero balances for the account (free + locked)."""
         try:
             account_info = self.client.get_account()
             balances = {}
             for asset in account_info['balances']:
                 free_balance = Decimal(asset['free'])
-                if free_balance > 0:
-                    balances[asset['asset']] = free_balance
+                locked_balance = Decimal(asset['locked'])
+                total_balance = free_balance + locked_balance
+                if total_balance > 0:
+                    balances[asset['asset']] = total_balance
             return balances
         except BinanceAPIException as e:
             logger.error(f"Binance API error getting balances: {e}")
@@ -229,6 +231,7 @@ class BinanceAPI:
         """
         Calculate total account value in USDT by converting all assets.
         Uses current prices for conversion.
+        Includes both free and locked balances.
         """
         try:
             total_usdt = Decimal('0')
@@ -498,8 +501,8 @@ class BinanceAPI:
         
         Definition of "open position":
         - Asset != USDT
-        - Free balance > 0
-        - USDT value = free_balance * current_price > min_value_usdt
+        - Total balance (free + locked) > 0
+        - USDT value = total_balance * current_price > min_value_usdt
         
         Args:
             min_value_usdt: Minimum USDT value to consider as open position (default from config)
@@ -514,8 +517,8 @@ class BinanceAPI:
             balances = self.get_all_balances()
             positions = {}
             
-            for asset, free_amount in balances.items():
-                if asset == 'USDT' or free_amount <= 0:
+            for asset, total_amount in balances.items():
+                if asset == 'USDT' or total_amount <= 0:
                     continue
                 
                 # Get current price in USDT
@@ -526,15 +529,15 @@ class BinanceAPI:
                     continue
                 
                 price = Decimal(str(ticker['price']))
-                usdt_value = free_amount * price
+                usdt_value = total_amount * price
                 
                 if usdt_value >= min_value_usdt:
                     positions[asset] = {
-                        'amount': free_amount,
+                        'amount': total_amount,
                         'usdt_value': usdt_value,
                         'price': price
                     }
-                    logger.debug(f"Open position: {asset} = {free_amount} (${usdt_value:.2f} USDT)")
+                    logger.debug(f"Open position: {asset} = {total_amount} (${usdt_value:.2f} USDT)")
             
             logger.info(f"Open positions ({len(positions)}): {list(positions.keys())}")
             return positions
@@ -629,72 +632,6 @@ class BinanceAPI:
             return False
 
     # Keep existing methods for compatibility
-    def get_symbol_ticker(self, symbol: str) -> Optional[Dict]:
-        try:
-            ticker = self.client.get_symbol_ticker(symbol=symbol)
-            return ticker
-        except BinanceAPIException as e:
-            logger.error(f"Binance API error getting ticker for {symbol}: {e}")
-            return None
-        except BinanceRequestException as e:
-            logger.error(f"Network error getting ticker for {symbol}: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"Unexpected error getting ticker for {symbol}: {e}")
-            return None
-
-    def get_all_balances(self) -> Dict[str, Decimal]:
-        try:
-            account_info = self.client.get_account()
-            balances = {}
-            for asset in account_info['balances']:
-                free_balance = Decimal(asset['free'])
-                if free_balance > 0:
-                    balances[asset['asset']] = free_balance
-            return balances
-        except BinanceAPIException as e:
-            logger.error(f"Binance API error getting balances: {e}")
-            return {}
-        except BinanceRequestException as e:
-            logger.error(f"Network error getting balances: {e}")
-            return {}
-        except Exception as e:
-            logger.error(f"Unexpected error getting balances: {e}")
-            return {}
-
-    def get_futures_balances(self) -> Dict[str, Decimal]:
-        try:
-            futures_info = self.client.futures_account_balance()
-            balances = {}
-            for asset in futures_info:
-                balance = Decimal(asset['balance'])
-                if balance > 0:
-                    balances[asset['asset']] = balance
-            return balances
-        except BinanceAPIException as e:
-            logger.error(f"Binance API error getting futures balances: {e}")
-            return {}
-        except BinanceRequestException as e:
-            logger.error(f"Network error getting futures balances: {e}")
-            return {}
-        except Exception as e:
-            logger.error(f"Unexpected error getting futures balances: {e}")
-            return {}
-
-
-# Keep TradingBot for compatibility
-class TradingBot:
-    def __init__(self, api_key: str, api_secret: str):
-        self.client = Client(api_key, api_secret)
-
-    def get_price(self, symbol: str, market: str = "spot") -> Optional[float]:
-        ...
-
-    def get_historical_data(self, symbol: str, interval="1h", market="spot", limit=100) -> Optional[pd.DataFrame]:
-        ...
-
-    def analyze_market(self, df: pd.DataFrame) -> Optional[Dict]:
-        ...
 
 
 if __name__ == "__main__":
