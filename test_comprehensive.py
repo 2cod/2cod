@@ -1171,6 +1171,63 @@ async def test_sl_tp_handler_real():
     return True
 
 
+async def test_double_click_confirm():
+    """Test double-click on Confirm: second click should not execute place_order again.
+    The pop() should return None on second click, triggering 'Orden no encontrada'.
+    Verifies query.answer called exactly once per callback.
+    """
+    print("\n[TEST Double-Click Confirm] Double-click on Confirm executes once...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    order_id = f"{int(time.time() * 1000)}_BUY_BTCUSDT"
+    pending_orders[order_id] = {
+        'side': 'BUY',
+        'symbol': 'BTCUSDT',
+        'quantity': 0.001,
+        'current_price': 50000.0,
+        'estimated_cost': 50.0,
+        'stop_loss': 49000.0,
+        'take_profit': 52000.0,
+        'expires_at': time.time() + CONFIRMATION_TIMEOUT,
+        'message_id': 123,
+        'chat_id': 123456789
+    }
+    
+    # First click
+    update1 = MockUpdate().with_callback(f"confirm|{order_id}")
+    update1.callback_query.edit_message_text = AsyncMock()
+    update1.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update1, MockContext())
+    
+    # Verify first click: place_order called, answer called once
+    assert mock_binance.place_order.call_count == 1, f"Expected 1 place_order call, got {mock_binance.place_order.call_count}"
+    assert update1.callback_query.answer.call_count == 1, f"Expected 1 answer call on first click, got {update1.callback_query.answer.call_count}"
+    
+    # Second click (immediate double-click)
+    update2 = MockUpdate().with_callback(f"confirm|{order_id}")
+    update2.callback_query.edit_message_text = AsyncMock()
+    update2.callback_query.answer = AsyncMock()
+    
+    await bot.handle_callback(update2, MockContext())
+    
+    # Verify second click: place_order NOT called again, answer called once for "Orden no encontrada"
+    assert mock_binance.place_order.call_count == 1, f"Expected 1 place_order call total, got {mock_binance.place_order.call_count}"
+    assert update2.callback_query.answer.call_count == 1, f"Expected 1 answer call on second click, got {update2.callback_query.answer.call_count}"
+    
+    # Verify the answer was "Orden no encontrada"
+    answer_call = update2.callback_query.answer.call_args
+    assert "Orden no encontrada" in str(answer_call), f"Expected 'Orden no encontrada', got {answer_call}"
+    assert answer_call[1].get('show_alert') == True, "Should show alert for not found"
+    
+    print(f"  [OK] First click: place_order called once, answer once")
+    print(f"  [OK] Second click: place_order NOT called again, answer once with 'Orden no encontrada'")
+    
+    pending_orders.clear()
+    return True
+
+
 # =====================================================================
 # MAIN TEST RUNNER
 # =====================================================================
@@ -1188,6 +1245,7 @@ async def run_all_tests():
         ("TEST I - tp|up", test_i_tp_up),
         ("TEST SL/TP Validation Reject", test_sl_tp_validation_rejects),
         ("TEST SL/TP Handler Real", test_sl_tp_handler_real),
+        ("TEST Double-Click Confirm", test_double_click_confirm),
         ("TEST B Reinforced - stop blocks", test_b_reinforced_stop_blocks),
         ("TEST C Reinforced - expiry", test_c_reinforced_expiry),
         ("TEST Admin Only Behavior", test_admin_only_behavior),

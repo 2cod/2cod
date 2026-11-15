@@ -633,18 +633,14 @@ class TelegramBot:
         
         if is_terminal:
             # Use pop() to prevent race conditions (double-click protection)
-            # For terminal actions, answer now to acknowledge the button press
-            await query.answer()
+            # DO NOT answer here - each exit path will answer once
             order = pending_orders.pop(order_id, None)
         else:
             # For SL/TP adjustments, just get the order (don't answer yet)
             order = pending_orders.get(order_id)
         
         if not order:
-            if not is_terminal:
-                await query.answer("❌ Orden no encontrada", show_alert=True)
-            else:
-                await query.answer("❌ Orden no encontrada", show_alert=True)
+            await query.answer("❌ Orden no encontrada", show_alert=True)
             return
         
         if time.time() > order['expires_at']:
@@ -656,16 +652,13 @@ class TelegramBot:
         
         if action == "cancel":
             self._audit_log("ORDER_CANCELLED", order['symbol'], order['side'], order['quantity'], "CANCELLED")
+            await query.answer()
             await query.edit_message_text("❌ Cancelada")
             return
         
         if action == "confirm":
+            await query.answer()
             await query.edit_message_text("⏳ Ejecutando...")
-            await self._execute_order_callback(query, order)
-            return
-        
-        if action == "confirm":
-            await query.edit_message_text("⟳ Ejecutando...")
             await self._execute_order_callback(query, order)
             return
         
