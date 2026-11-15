@@ -12,9 +12,10 @@ import os
 import sys
 import asyncio
 import time
+from pathlib import Path
 from unittest.mock import Mock, patch, AsyncMock, MagicMock
 
-# Setup test environment
+# Setup test environment - MUST be done BEFORE importing any modules that use config
 os.environ["API_KEY"] = "test_key"
 os.environ["API_SECRET"] = "test_secret"
 os.environ["TELEGRAM_TOKEN"] = "test_token:123456"
@@ -22,6 +23,8 @@ os.environ["TELEGRAM_ADMIN_ID"] = "123456789"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# Now import modules that depend on config
+from binance_api import BinanceAPI
 from telegram_bot import TelegramBot, pending_orders, CONFIRMATION_TIMEOUT
 import config
 
@@ -47,21 +50,33 @@ class MockContext:
 
 def create_bot(trading_enabled=True):
     """Create a bot instance with mocked BinanceAPI."""
+    # Clean up state file to avoid interference between tests
+    state_file = Path("bot_state.json")
+    if state_file.exists():
+        state_file.unlink()
+    
     with patch('binance_api.BinanceAPI') as mock_binance_class:
         mock_binance = Mock()
         mock_binance_class.return_value = mock_binance
         
-        # Configure mock BinanceAPI - use AsyncMock for async methods, Mock for sync methods
-        mock_binance.get_current_price = AsyncMock(return_value=50000.0)
-        # place_order is now called via asyncio.to_thread, so it should be a regular Mock
+        # Configure mock BinanceAPI - all methods are synchronous
+        mock_binance.get_current_price.return_value = 50000.0
         mock_binance.place_order = Mock(return_value={"orderId": 12345, "status": "FILLED"})
-        mock_binance.cancel_open_entry_orders = Mock(return_value=[])
-        mock_binance.get_total_account_value_usdt = Mock(return_value=10000.0)
-        mock_binance.get_all_balances = Mock(return_value={"USDT": 10000.0})
-        mock_binance.get_futures_balances = Mock(return_value={})
-        mock_binance.get_deposit_withdraw_history = Mock(return_value=[])
-        mock_binance.get_open_positions = Mock(return_value={})
-        mock_binance.check_stop_loss_filled_recently = Mock(return_value=False)
+        mock_binance.cancel_open_entry_orders.return_value = []
+        mock_binance.get_total_account_value_usdt.return_value = 10000.0
+        mock_binance.get_all_balances.return_value = {"USDT": 10000.0}
+        mock_binance.get_futures_balances.return_value = {}
+        mock_binance.get_deposit_withdraw_history.return_value = []
+        mock_binance.get_open_positions.return_value = {}
+        mock_binance.check_stop_loss_filled_recently.return_value = False
+        mock_binance.get_symbol_ticker.return_value = {"price": "50000.0"}
+        mock_binance.get_all_balances.return_value = {"USDT": 10000.0}
+        mock_binance.get_futures_balances.return_value = {}
+        mock_binance.get_deposit_withdraw_history.return_value = []
+        mock_binance.get_open_positions.return_value = {}
+        mock_binance.check_stop_loss_filled_recently.return_value = False
+        mock_binance.get_historical_data.return_value = Mock()
+        mock_binance.get_order_history.return_value = []
         
         bot = TelegramBot(trading_enabled=trading_enabled)
         bot.binance_api = mock_binance
@@ -110,8 +125,12 @@ async def test_a_double_click_confirm():
     
     # First click
     await bot.handle_callback(update1, MockContext())
+    print(f"After first click, place_order call_count: {mock_binance.place_order.call_count}")
+    print(f"  pending_orders after first click: {list(pending_orders.keys())}")
     # Second click (immediate)
     await bot.handle_callback(update2, MockContext())
+    print(f"After second click, place_order call_count: {mock_binance.place_order.call_count}")
+    print(f"  pending_orders after second click: {list(pending_orders.keys())}")
     
     # Check place_order was called only once
     call_count = mock_binance.place_order.call_count

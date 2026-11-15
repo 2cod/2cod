@@ -623,17 +623,10 @@ class BinanceAPI:
                         return True
             
             return False
-            
+        
         except Exception as e:
             logger.error(f"Error checking stop loss history for {symbol}: {e}")
             return False
-
-    def get_current_price(self, symbol: str) -> Optional[float]:
-        """Get current price for slippage check."""
-        ticker = self.get_symbol_ticker(symbol)
-        if ticker and 'price' in ticker:
-            return float(ticker['price'])
-        return None
 
     # Keep existing methods for compatibility
     def get_symbol_ticker(self, symbol: str) -> Optional[Dict]:

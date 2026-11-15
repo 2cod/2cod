@@ -284,7 +284,7 @@ class TelegramBot:
             symbol += "USDT"
         
         try:
-            ticker = self.binance_api.get_symbol_ticker(symbol)
+            ticker = await asyncio.to_thread(self.binance_api.get_symbol_ticker, symbol)
             if not ticker or "price" not in ticker:
                 await update.message.reply_text(f"No encontré la moneda {symbol}.")
                 return
@@ -297,9 +297,9 @@ class TelegramBot:
     @admin_only
     async def balance(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
-            spot_balances = self.binance_api.get_all_balances()
-            futures_balances = self.binance_api.get_futures_balances()
-            total_usdt = self.binance_api.get_total_account_value_usdt()
+            spot_balances = await asyncio.to_thread(self.binance_api.get_all_balances)
+            futures_balances = await asyncio.to_thread(self.binance_api.get_futures_balances)
+            total_usdt = await asyncio.to_thread(self.binance_api.get_total_account_value_usdt)
             
             response = f"--- Spot ---\n"
             for asset, amount in spot_balances.items():
@@ -328,7 +328,7 @@ class TelegramBot:
         
         for symbol in symbols:
             try:
-                ticker = self.binance_api.get_symbol_ticker(symbol)
+                ticker = await asyncio.to_thread(self.binance_api.get_symbol_ticker, symbol)
                 if not ticker or "price" not in ticker:
                     message += f"{symbol}: ❌ No disponible\n"
                 else:
@@ -356,10 +356,12 @@ class TelegramBot:
         msg += "--- Criptomonedas (Spot) ---\n"
         for symbol in set(symbols_spot):
             try:
-                df_1h = self.binance_api.get_historical_data(
+                df_1h = await asyncio.to_thread(
+                    self.binance_api.get_historical_data,
                     symbol, interval="1h", market="spot", limit=config.SPOT_CANDLE_LIMIT
                 )
-                df_4h = self.binance_api.get_historical_data(
+                df_4h = await asyncio.to_thread(
+                    self.binance_api.get_historical_data,
                     symbol, interval="4h", market="spot", limit=config.SPOT_CANDLE_LIMIT
                 )
                 
@@ -384,13 +386,16 @@ class TelegramBot:
         msg += "\n--- Acciones Tokenizadas (Futures - Solo lectura) ---\n"
         for symbol in set(config.FUTURES_MARKETS):
             try:
-                df_15m = self.binance_api.get_historical_data(
+                df_15m = await asyncio.to_thread(
+                    self.binance_api.get_historical_data,
                     symbol, interval="15m", market="futures", limit=config.FUTURES_CANDLE_LIMIT
                 )
-                df_1h = self.binance_api.get_historical_data(
+                df_1h = await asyncio.to_thread(
+                    self.binance_api.get_historical_data,
                     symbol, interval="1h", market="futures", limit=config.FUTURES_CANDLE_LIMIT
                 )
-                df_4h = self.binance_api.get_historical_data(
+                df_4h = await asyncio.to_thread(
+                    self.binance_api.get_historical_data,
                     symbol, interval="4h", market="futures", limit=config.FUTURES_CANDLE_LIMIT
                 )
                 
@@ -478,7 +483,7 @@ class TelegramBot:
             return
         
         # Get current price for estimation
-        current_price = await self.binance_api.get_current_price(symbol)
+        current_price = await asyncio.to_thread(self.binance_api.get_current_price, symbol)
         if not current_price:
             await update.message.reply_text(f"No se pudo obtener precio para {symbol}")
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "no_price")
@@ -751,69 +756,77 @@ class TelegramBot:
     async def _execute_order_callback(self, query, order: Dict) -> None:
         """Execute the confirmed order with re-validation of all limits.
         Receives the order dict (already popped from pending_orders)."""
-        # RE-VALIDATE ALL LIMITS JUST BEFORE EXECUTION
-        risk_check = await self._check_risk_limits(order['side'], order['symbol'], order['quantity'])
-        if not risk_check[0]:
-            await query.edit_message_text(f"🚫 Límite de riesgo (re-validación): {risk_check[1]}")
-            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", risk_check[1])
-            return
-        
-        # Re-check price for slippage
-        current_price = await self.binance_api.get_current_price(order['symbol'])
-        if not current_price:
-            await query.edit_message_text("❌ No se pudo obtener precio actual")
-            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "no_price_revalidate")
-            return
-        
-        # Slippage check
-        change_pct = abs(current_price - order['current_price']) / order['current_price'] * 100
-        if change_pct > config.PRICE_SLIPPAGE_PCT:
-            await query.edit_message_text(
-                f"🚫 Precio cambió {change_pct:.2f}% > {config.PRICE_SLIPPAGE_PCT}%. Cancelado."
+        try:
+            # RE-VALIDATE ALL LIMITS JUST BEFORE EXECUTION
+            risk_check = await self._check_risk_limits(order['side'], order['symbol'], order['quantity'])
+            if not risk_check[0]:
+                await query.edit_message_text(f"🚫 Límite de riesgo (re-validación): {risk_check[1]}")
+                self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", risk_check[1])
+                return
+            
+            # Re-check price for slippage
+            current_price = await asyncio.to_thread(self.binance_api.get_current_price, order['symbol'])
+            if not current_price:
+                await query.edit_message_text("❌ No se pudo obtener precio actual")
+                self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "no_price_revalidate")
+                return
+            
+            # Slippage check
+            change_pct = abs(current_price - order['current_price']) / order['current_price'] * 100
+            if change_pct > config.PRICE_SLIPPAGE_PCT:
+                await query.edit_message_text(
+                    f"🚫 Precio cambió {change_pct:.2f}% > {config.PRICE_SLIPPAGE_PCT}%. Cancelado."
+                )
+                self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", f"slippage_{change_pct:.2f}%")
+                return
+            
+            # Execute order
+            # Check trading_enabled flag
+            if not self.trading_enabled:
+                await query.edit_message_text("🛑 Trading desactivado. Envía /reanudar para activar.")
+                self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "trading_disabled")
+                return
+            
+            await query.edit_message_text("⏳ Ejecutando orden...")
+            
+            # place_order is synchronous, run in thread pool
+            def place_order_wrapper(*args, **kwargs):
+                return self.binance_api.place_order(*args, **kwargs)
+            
+            result = await asyncio.to_thread(
+                place_order_wrapper,
+                symbol=order['symbol'],
+                side=order['side'],
+                quantity=order['quantity'],
+                order_type="MARKET",
+                stop_loss=order['stop_loss'],
+                take_profit=order['take_profit'],
+                market="spot"
             )
-            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", f"slippage_{change_pct:.2f}%")
-            return
-        
-        # Execute order
-        # Check trading_enabled flag
-        if not self.trading_enabled:
-            await query.edit_message_text("🛑 Trading desactivado. Envía /reanudar para activar.")
-            self._audit_log("ORDER_BLOCKED_REVALIDATE", order['symbol'], order['side'], order['quantity'], "REJECTED", "trading_disabled")
-            return
-        
-        await query.edit_message_text("⏳ Ejecutando orden...")
-        
-        # place_order is synchronous, run in thread pool
-        result = await asyncio.to_thread(
-            self.binance_api.place_order,
-            symbol=order['symbol'],
-            side=order['side'],
-            quantity=order['quantity'],
-            order_type="MARKET",
-            stop_loss=order['stop_loss'],
-            take_profit=order['take_profit'],
-            market="spot"
-        )
-        
-        if result and 'error' not in result:
-            # Success
-            self.orders_today += 1
-            self._save_state()
             
-            # Check for stop loss fill to set cooldown
-            await self._check_and_set_cooldown(order['symbol'])
-            
-            self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
-            
-            await query.edit_message_text(
-                f"✅ {order['side']} EJECUTADO\n"
-                f"{order['symbol']} | {order['quantity']}\n"
-                f"SL: {order['stop_loss']} | TP: {order['take_profit']}"
-            )
-        else:
-            err = result.get('error', 'Error') if result else 'Error'
-            await query.edit_message_text(f"❌ Error: {err}")
-            self._audit_log("ORDER_FAILED", order['symbol'], order['side'], order['quantity'], "FAILED", err)
+            if result and 'error' not in result:
+                # Success
+                self.orders_today += 1
+                self._save_state()
+                
+                # Check for stop loss fill to set cooldown
+                await self._check_and_set_cooldown(order['symbol'])
+                
+                self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
+                
+                await query.edit_message_text(
+                    f"✅ {order['side']} EJECUTADO\n"
+                    f"{order['symbol']} | {order['quantity']}\n"
+                    f"SL: {order['stop_loss']} | TP: {order['take_profit']}"
+                )
+            else:
+                err = result.get('error', 'Error') if result else 'Error'
+                await query.edit_message_text(f"❌ Error: {err}")
+                self._audit_log("ORDER_FAILED", order['symbol'], order['side'], order['quantity'], "FAILED", err)
+        except Exception as e:
+            print(f"DEBUG _execute_order_callback: EXCEPTION: {e}")
+            import traceback
+            traceback.print_exc()
     
     async def _check_and_set_cooldown(self, symbol: str) -> None:
         """Check if a stop loss was filled recently and set cooldown if so."""
@@ -823,7 +836,9 @@ class TelegramBot:
                 return
             
             # Check if stop loss was filled recently
-            stop_filled = self.binance_api.check_stop_loss_filled_recently(symbol, cooldown_hours)
+            stop_filled = await asyncio.to_thread(
+                self.binance_api.check_stop_loss_filled_recently, symbol, cooldown_hours
+            )
             
             if stop_filled:
                 cooldown_until = time.time() + int(cooldown_hours * 3600)
@@ -846,7 +861,7 @@ class TelegramBot:
                 return False, f"Pérdida diaria {self.daily_loss_pct:.2f}% ≥ límite {config.MAX_DAILY_LOSS_PCT}%"
             
             # 2. Check max order size
-            current_price = await self.binance_api.get_current_price(symbol)
+            current_price = await asyncio.to_thread(self.binance_api.get_current_price, symbol)
             if not current_price:
                 return False, "No se pudo obtener precio actual"
             
@@ -860,7 +875,9 @@ class TelegramBot:
                 return False, f"Límite diario de órdenes alcanzado ({config.MAX_ORDERS_PER_DAY})"
             
             # 4. Check max open positions
-            positions = self.binance_api.get_open_positions(config.MIN_POSITION_VALUE_USDT)
+            positions = await asyncio.to_thread(
+                self.binance_api.get_open_positions, config.MIN_POSITION_VALUE_USDT
+            )
             if len(positions) >= config.MAX_OPEN_POSITIONS:
                 return False, f"Máx posiciones abiertas alcanzado ({config.MAX_OPEN_POSITIONS})"
             
@@ -903,14 +920,17 @@ class TelegramBot:
                 self.daily_loss_pct = 0.0
             
             # Get current total value
-            current_value = self.binance_api.get_total_account_value_usdt()
+            current_value = await asyncio.to_thread(self.binance_api.get_total_account_value_usdt)
             
             # Get deposits/withdrawals for today
             tz = timezone(timedelta(hours=-7))
             start_of_day = int(datetime.combine(today, datetime.min.time(), tzinfo=tz).timestamp() * 1000)
             end_of_day = int(datetime.combine(today, datetime.max.time(), tzinfo=tz).timestamp() * 1000)
             
-            dw_records = self.binance_api.get_deposit_withdraw_history(start_time=start_of_day, end_time=end_of_day)
+            dw_records = await asyncio.to_thread(
+                self.binance_api.get_deposit_withdraw_history,
+                start_time=start_of_day, end_time=end_of_day
+            )
             
             # Calculate net cash flow (deposits - withdrawals)
             net_cash_flow = Decimal('0')
@@ -962,7 +982,7 @@ class TelegramBot:
             del pending_orders[oid]
         
         # Cancel entry orders on exchange
-        cancelled = self.binance_api.cancel_open_entry_orders()
+        cancelled = await asyncio.to_thread(self.binance_api.cancel_open_entry_orders)
         
         self.trading_enabled = False
         self._save_state()
