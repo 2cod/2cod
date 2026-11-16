@@ -242,7 +242,11 @@ if __name__ == "__main__":
     suite.addTests(unittest.TestLoader().loadTestsFromTestCase(TestNoDuplicateMethods))
 
     runner = unittest.TextTestRunner(verbosity=2)
-    result = runner.run(suite)
+    try:
+        result = runner.run(suite)
+    finally:
+        from test_helpers import teardown_test_env
+        teardown_test_env()
 
     print("\n" + "=" * 60)
     if result.wasSuccessful():

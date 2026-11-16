@@ -272,3 +272,6 @@ print("  - Hardcoded limits moved to config")
 print("  - Signal constants defined")
 print("  - Data quality minimums enforced")
 print("=" * 60)
+
+from test_helpers import teardown_test_env
+teardown_test_env()

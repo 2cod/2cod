@@ -4,6 +4,10 @@ Comprehensive tests for TelegramBot with mocked dependencies.
 No internet, no real credentials, no real connections.
 """
 
+# MUST be first import - sets up test environment before any project imports
+from test_helpers import setup_test_env, teardown_test_env
+setup_test_env()
+
 import os
 import sys
 import asyncio
@@ -13,40 +17,6 @@ from unittest.mock import Mock, patch, AsyncMock, MagicMock, create_autospec, Pr
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 
-# =====================================================================
-# 0. SET UP FAKE ENVIRONMENT AND BLOCK NETWORK (BEFORE IMPORTS)
-# =====================================================================
-
-import socket
-
-# Block external network connections only (allow localhost/loopback for asyncio internals)
-original_connect = socket.socket.connect
-original_create_connection = socket.create_connection
-
-def blocked_connect(self, address):
-    # Allow localhost/loopback connections (needed for asyncio event loop)
-    if isinstance(address, tuple) and len(address) >= 1:
-        host = address[0]
-        if host in ('127.0.0.1', 'localhost', '::1', '0.0.0.0'):
-            return original_connect(self, address)
-    raise RuntimeError("Network blocked in tests")
-
-def blocked_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, all_errors=False):
-    # Allow localhost/loopback connections
-    if isinstance(address, tuple) and len(address) >= 1:
-        host = address[0]
-        if host in ('127.0.0.1', 'localhost', '::1', '0.0.0.0'):
-            return original_create_connection(address, timeout, source_address, all_errors)
-    raise RuntimeError("Network blocked in tests")
-
-socket.socket.connect = blocked_connect
-socket.create_connection = blocked_create_connection
-
-os.environ["API_KEY"] = "fake_test_key"
-os.environ["API_SECRET"] = "fake_test_secret"
-os.environ["TELEGRAM_TOKEN"] = "fake_token:123456"
-os.environ["TELEGRAM_ADMIN_ID"] = "123456789"
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # =====================================================================
@@ -54,6 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # =====================================================================
 
 import config
+from test_helpers import patch_config_settings
+patch_config_settings()
+
 from binance_api import BinanceAPI
 from telegram_bot import TelegramBot, pending_orders, CONFIRMATION_TIMEOUT, admin_only
 
@@ -103,8 +76,8 @@ class MockContext:
 
 def create_mocked_bot(trading_enabled=True):
     """Create a TelegramBot with fully mocked BinanceAPI using create_autospec."""
-    # Clean up state file
-    state_file = Path("bot_state.json")
+    # Clean up state file (use config.STATE_FILE which points to temp directory)
+    state_file = Path(config.STATE_FILE)
     if state_file.exists():
         state_file.unlink()
     
@@ -1639,5 +1612,8 @@ async def test_no_legacy_callback_format():
 
 
 if __name__ == '__main__':
-    success = asyncio.run(run_all_tests())
+    try:
+        success = asyncio.run(run_all_tests())
+    finally:
+        teardown_test_env()
     sys.exit(0 if success else 1)

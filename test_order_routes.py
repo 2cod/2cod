@@ -132,4 +132,8 @@ def main():
         return 0
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    finally:
+        from test_helpers import teardown_test_env
+        teardown_test_env()

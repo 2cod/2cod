@@ -53,8 +53,8 @@ class MockContext:
 
 def create_bot(trading_enabled=True):
     """Create a bot instance with mocked BinanceAPI."""
-    # Clean up state file to avoid interference between tests
-    state_file = Path("bot_state.json")
+    # Clean up state file to avoid interference between tests (use temp path)
+    state_file = Path(config.STATE_FILE)
     if state_file.exists():
         state_file.unlink()
     
@@ -367,4 +367,8 @@ async def run_all_tests():
 
 
 if __name__ == '__main__':
-    sys.exit(asyncio.run(run_all_tests()))
+    try:
+        sys.exit(asyncio.run(run_all_tests()))
+    finally:
+        from test_helpers import teardown_test_env
+        teardown_test_env()

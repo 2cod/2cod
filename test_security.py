@@ -774,7 +774,11 @@ async def run_behavioral_tests():
 
 if __name__ == '__main__':
     # Run behavioral tests
-    asyncio.run(run_behavioral_tests())
+    try:
+        asyncio.run(run_behavioral_tests())
+    finally:
+        from test_helpers import teardown_test_env
+        teardown_test_env()
     
     print("\n" + "=" * 60)
     print("ALL SECURITY TESTS PASSED [OK]")

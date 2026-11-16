@@ -314,6 +314,13 @@ def teardown_test_env():
     """Restore original environment and check real files unchanged."""
     global _test_temp_dir
     
+    # Close audit logger handlers to release file locks on Windows
+    import logging
+    audit_logger = logging.getLogger("audit")
+    for handler in audit_logger.handlers[:]:
+        handler.close()
+        audit_logger.removeHandler(handler)
+    
     # Check that real project files were not modified
     _check_real_files_unchanged()
     
