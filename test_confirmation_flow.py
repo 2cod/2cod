@@ -8,6 +8,10 @@ Tests the four critical scenarios:
 (d) Valid confirmation from start to finish calls place_order once
 """
 
+# MUST be first import - sets up test environment before any project imports
+from test_helpers import setup_test_env
+setup_test_env()
+
 import os
 import sys
 import asyncio
@@ -15,13 +19,12 @@ import time
 from pathlib import Path
 from unittest.mock import Mock, patch, AsyncMock, MagicMock
 
-# Setup test environment - MUST be done BEFORE importing any modules that use config
-os.environ["API_KEY"] = "test_key"
-os.environ["API_SECRET"] = "test_secret"
-os.environ["TELEGRAM_TOKEN"] = "test_token:123456"
-os.environ["TELEGRAM_ADMIN_ID"] = "123456789"
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Import config and patch it
+import config
+from test_helpers import patch_config_settings
+patch_config_settings()
 
 # Now import modules that depend on config
 from binance_api import BinanceAPI
@@ -55,7 +58,7 @@ def create_bot(trading_enabled=True):
     if state_file.exists():
         state_file.unlink()
     
-    with patch('binance_api.BinanceAPI') as mock_binance_class:
+    with patch('telegram_bot.BinanceAPI') as mock_binance_class:
         mock_binance = Mock()
         mock_binance_class.return_value = mock_binance
         

@@ -5,10 +5,21 @@ Scans all .py files (excluding .venv, tests) for forbidden order methods.
 Run with: python test_order_routes.py
 """
 
+# MUST be first import - sets up test environment before any project imports
+from test_helpers import setup_test_env
+setup_test_env()
+
 import os
 import sys
 import ast
 import fnmatch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Import config and patch it
+import config
+from test_helpers import patch_config_settings
+patch_config_settings()
 
 FORBIDDEN_METHODS = {
     'create_order',

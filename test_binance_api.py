@@ -4,6 +4,10 @@ Tests for BinanceAPI class - locked balance handling and duplicate detection.
 Run with: python test_binance_api.py
 """
 
+# MUST be first import - sets up test environment before any project imports
+from test_helpers import setup_test_env
+setup_test_env()
+
 import os
 import sys
 import ast
@@ -11,13 +15,12 @@ import unittest
 from unittest.mock import Mock, patch, MagicMock
 from decimal import Decimal
 
-# Setup test environment
-os.environ["API_KEY"] = "test_key"
-os.environ["API_SECRET"] = "test_secret"
-os.environ["TELEGRAM_TOKEN"] = "test_token:123456"
-os.environ["TELEGRAM_ADMIN_ID"] = "123456789"
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Import config and patch it
+import config
+from test_helpers import patch_config_settings
+patch_config_settings()
 
 print("=" * 60)
 print("BINANCE API TESTS")

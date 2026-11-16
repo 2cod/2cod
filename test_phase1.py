@@ -4,19 +4,18 @@ Test script for Phase 1.1 - Configuration and Data Quality
 Run with: python test_phase1.py
 """
 
+# MUST be first import - sets up test environment before any project imports
+from test_helpers import setup_test_env
+setup_test_env()
+
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Mock env vars for testing if not set
-if "API_KEY" not in os.environ:
-    os.environ["API_KEY"] = "test_key"
-if "API_SECRET" not in os.environ:
-    os.environ["API_SECRET"] = "test_secret"
-if "TELEGRAM_TOKEN" not in os.environ:
-    os.environ["TELEGRAM_TOKEN"] = "test_token:123456"
-if "TELEGRAM_ADMIN_ID" not in os.environ:
-    os.environ["TELEGRAM_ADMIN_ID"] = "123456789"
+# Import config and patch it
+import config
+from test_helpers import patch_config_settings
+patch_config_settings()
 
 print("=" * 60)
 print("PHASE 1.1 TESTS - Configuration and Data Quality")
@@ -50,7 +49,7 @@ try:
     from config import settings
     print(f"  [OK] Settings object created")
     print(f"  [OK] binance.api_key: {'***' if settings.binance.api_key else 'MISSING'}")
-    print(f"  [OK] telegram.admin_id: {settings.telegram.admin_id}")
+    print(f"  [OK] telegram.admin_id: {'***'}")  # Don't print actual admin_id
     print(f"  [OK] indicators.rsi_period: {settings.indicators.rsi_period}")
     print(f"  [OK] risk.stop_loss_pct: {settings.risk.stop_loss_pct}")
     print(f"  [OK] data_quality.use_closed_candles_only: {settings.data_quality.use_closed_candles_only}")
