@@ -12,6 +12,17 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+class BinanceDataError(Exception):
+    """Raised when Binance API returns an error response (not network failure).
+    Contains error type and code for user-facing messages without secrets.
+    """
+    def __init__(self, error_type: str, code: int, message: str):
+        self.error_type = error_type
+        self.code = code
+        self.message = message
+        super().__init__(f"{error_type} (code {code}): {message}")
+
+
 class ExchangeFilters:
     """Cache for exchange filters (LOT_SIZE, PRICE_FILTER, MIN_NOTIONAL)."""
     
@@ -186,7 +197,11 @@ class BinanceAPI:
             return None
 
     def get_all_balances(self) -> Dict[str, Decimal]:
-        """Returns all non-zero balances for the account (free + locked)."""
+        """Returns all non-zero balances for the account (free + locked).
+        
+        Raises:
+            BinanceDataError: If Binance API returns an error response.
+        """
         try:
             account_info = self.client.get_account()
             balances = {}
@@ -199,16 +214,20 @@ class BinanceAPI:
             return balances
         except BinanceAPIException as e:
             logger.error(f"Binance API error getting balances: {e}")
-            return {}
+            raise BinanceDataError("BinanceAPIException", e.code, str(e))
         except BinanceRequestException as e:
             logger.error(f"Network error getting balances: {e}")
-            return {}
+            raise BinanceDataError("BinanceRequestException", -1, str(e))
         except Exception as e:
             logger.error(f"Unexpected error getting balances: {e}")
-            return {}
+            raise BinanceDataError("Exception", -1, str(e))
 
     def get_futures_balances(self) -> Dict[str, Decimal]:
-        """Returns all non-zero balances for the Futures account."""
+        """Returns all non-zero balances for the Futures account.
+        
+        Raises:
+            BinanceDataError: If Binance API returns an error response.
+        """
         try:
             futures_info = self.client.futures_account_balance()
             balances = {}
@@ -219,41 +238,40 @@ class BinanceAPI:
             return balances
         except BinanceAPIException as e:
             logger.error(f"Binance API error getting futures balances: {e}")
-            return {}
+            raise BinanceDataError("BinanceAPIException", e.code, str(e))
         except BinanceRequestException as e:
             logger.error(f"Network error getting futures balances: {e}")
-            return {}
+            raise BinanceDataError("BinanceRequestException", -1, str(e))
         except Exception as e:
             logger.error(f"Unexpected error getting futures balances: {e}")
-            return {}
+            raise BinanceDataError("Exception", -1, str(e))
 
     def get_total_account_value_usdt(self) -> Decimal:
         """
         Calculate total account value in USDT by converting all assets.
         Uses current prices for conversion.
         Includes both free and locked balances.
+        
+        Raises:
+            BinanceDataError: If get_all_balances fails with Binance API error.
         """
-        try:
-            total_usdt = Decimal('0')
-            balances = self.get_all_balances()
-            
-            for asset, amount in balances.items():
-                if asset == 'USDT':
-                    total_usdt += amount
+        total_usdt = Decimal('0')
+        balances = self.get_all_balances()  # Let BinanceDataError propagate
+        
+        for asset, amount in balances.items():
+            if asset == 'USDT':
+                total_usdt += amount
+            else:
+                # Try to get price in USDT
+                symbol = f"{asset}USDT"
+                ticker = self.get_symbol_ticker(symbol)
+                if ticker and 'price' in ticker:
+                    price = Decimal(str(ticker['price']))
+                    total_usdt += amount * price
                 else:
-                    # Try to get price in USDT
-                    symbol = f"{asset}USDT"
-                    ticker = self.get_symbol_ticker(symbol)
-                    if ticker and 'price' in ticker:
-                        price = Decimal(str(ticker['price']))
-                        total_usdt += amount * price
-                    else:
-                        logger.debug(f"No USDT pair for {asset}, skipping in total value")
-            
-            return total_usdt
-        except Exception as e:
-            logger.error(f"Error calculating total account value: {e}")
-            return Decimal('0')
+                    logger.debug(f"No USDT pair for {asset}, skipping in total value")
+        
+        return total_usdt
 
     def validate_order_params(self, symbol: str, quantity: float, price: Optional[float] = None) -> Tuple[float, Optional[float], Optional[str]]:
         """Validate and adjust order parameters against exchange filters."""
@@ -516,42 +534,40 @@ class BinanceAPI:
             
         Returns:
             Dict of asset -> {amount, usdt_value, price}
+            
+        Raises:
+            BinanceDataError: If get_all_balances fails with Binance API error.
         """
         if min_value_usdt is None:
             min_value_usdt = config.MIN_POSITION_VALUE_USDT
             
-        try:
-            balances = self.get_all_balances()
-            positions = {}
+        balances = self.get_all_balances()  # Let BinanceDataError propagate
+        positions = {}
+        
+        for asset, total_amount in balances.items():
+            if asset == 'USDT' or total_amount <= 0:
+                continue
             
-            for asset, total_amount in balances.items():
-                if asset == 'USDT' or total_amount <= 0:
-                    continue
-                
-                # Get current price in USDT
-                symbol = f"{asset}USDT"
-                ticker = self.get_symbol_ticker(symbol)
-                if not ticker or 'price' not in ticker:
-                    logger.debug(f"No USDT pair for {asset}, skipping position check")
-                    continue
-                
-                price = Decimal(str(ticker['price']))
-                usdt_value = total_amount * price
-                
-                if usdt_value >= min_value_usdt:
-                    positions[asset] = {
-                        'amount': total_amount,
-                        'usdt_value': usdt_value,
-                        'price': price
-                    }
-                    logger.debug(f"Open position: {asset} = {total_amount} (${usdt_value:.2f} USDT)")
+            # Get current price in USDT
+            symbol = f"{asset}USDT"
+            ticker = self.get_symbol_ticker(symbol)
+            if not ticker or 'price' not in ticker:
+                logger.debug(f"No USDT pair for {asset}, skipping position check")
+                continue
             
-            logger.info(f"Open positions ({len(positions)}): {list(positions.keys())}")
-            return positions
+            price = Decimal(str(ticker['price']))
+            usdt_value = total_amount * price
             
-        except Exception as e:
-            logger.error(f"Error getting open positions: {e}")
-            return {}
+            if usdt_value >= min_value_usdt:
+                positions[asset] = {
+                    'amount': total_amount,
+                    'usdt_value': usdt_value,
+                    'price': price
+                }
+                logger.debug(f"Open position: {asset} = {total_amount} (${usdt_value:.2f} USDT)")
+        
+        logger.info(f"Open positions ({len(positions)}): {list(positions.keys())}")
+        return positions
 
     def get_order_history(
         self,

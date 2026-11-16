@@ -16,7 +16,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes, CallbackQuer
 
 # Project imports
 import config
-from binance_api import BinanceAPI
+from binance_api import BinanceAPI, BinanceDataError
 from kronos import kronos_small
 
 # Configure logging
@@ -116,7 +116,8 @@ class TelegramBot:
         # Callback query handler for confirmations
         self.application.add_handler(CallbackQueryHandler(self.handle_callback))
         
-        logger.info(f"Telegram Bot initialized. Mode: {'REAL' if self.mode_real else 'TESTNET'}. Trading: {'ON' if self.trading_enabled else 'OFF'}.")
+        server_mode = "REAL" if not config.BINANCE_TESTNET else "TESTNET"
+        logger.info(f"Telegram Bot initialized. Servidor Binance: {server_mode}. Mode: {'REAL' if self.mode_real else 'TESTNET'}. Trading: {'ON' if self.trading_enabled else 'OFF'}.")
 
     # ==================== STATE PERSISTENCE ====================
     
@@ -254,6 +255,7 @@ class TelegramBot:
         """Show bot status."""
         mode = "TESTNET" if not self.mode_real else "REAL"
         trading = "ACTIVADO" if self.trading_enabled else "DESACTIVADO"
+        server_mode = "REAL" if not config.BINANCE_TESTNET else "TESTNET"
         
         # Calculate current daily loss
         loss_pct = await self._calculate_daily_loss_pct()
@@ -261,6 +263,7 @@ class TelegramBot:
         msg = (
             f"📊 Estado del Bot\n"
             f"Modo: {mode}\n"
+            f"Servidor Binance: {server_mode}\n"
             f"Trading: {trading}\n"
             f"Pérdida diaria: {self.daily_loss_pct:.2f}% (límite: {config.MAX_DAILY_LOSS_PCT}%)\n"
             f"Órdenes hoy: {self.orders_today}/{config.MAX_ORDERS_PER_DAY}\n"
@@ -325,6 +328,11 @@ class TelegramBot:
             response += f"\n💰 Valor total cuenta: ~{total_usdt:.2f} USDT"
             
             await update.message.reply_text(response)
+        except BinanceDataError as e:
+            await update.message.reply_text(
+                f"⚠️ No se pudo consultar Binance ({e.error_type} código {e.code}). "
+                f"Esto NO significa saldo 0."
+            )
         except Exception as e:
             await update.message.reply_text(f"Error al obtener balances: {e}")
         
@@ -935,9 +943,14 @@ class TelegramBot:
                 return False, f"Límite diario de órdenes alcanzado ({config.MAX_ORDERS_PER_DAY})"
             
             # 4. Check max open positions
-            positions = await asyncio.to_thread(
-                self.binance_api.get_open_positions, config.MIN_POSITION_VALUE_USDT
-            )
+            try:
+                positions = await asyncio.to_thread(
+                    self.binance_api.get_open_positions, config.MIN_POSITION_VALUE_USDT
+                )
+            except BinanceDataError as e:
+                logger.error(f"Binance data error getting open positions: {e}")
+                return False, f"⚠️ No se pudo consultar posiciones en Binance ({e.error_type} código {e.code}). La orden se rechaza por seguridad."
+            
             if len(positions) >= config.MAX_OPEN_POSITIONS:
                 return False, f"Máx posiciones abiertas alcanzado ({config.MAX_OPEN_POSITIONS})"
             

@@ -28,7 +28,7 @@ from test_helpers import patch_config_settings
 patch_config_settings()
 
 from binance_api import BinanceAPI
-from telegram_bot import TelegramBot, pending_orders, CONFIRMATION_TIMEOUT, admin_only
+from telegram_bot import TelegramBot, pending_orders, CONFIRMATION_TIMEOUT, admin_only, logger
 
 print("=" * 60)
 print("COMPREHENSIVE TELEGRAM BOT TESTS (MOCKED)")
@@ -1504,9 +1504,208 @@ async def test_sl_down_callback_format():
     
     print(f"  [OK] All callback_data use pipe format (action|...|order_id)")
     print(f"  [OK] No legacy underscore format found")
-    
     pending_orders.clear()
     return True
+
+
+async def test_status_cmd_shows_server_testnet():
+    """Test /estado shows 'Servidor Binance: TESTNET' when config.BINANCE_TESTNET=True."""
+    print("\n[TEST Status CMD] Shows TESTNET server...")
+    
+    # Patch config.BINANCE_TESTNET to True
+    with patch('config.BINANCE_TESTNET', True):
+        bot, mock_binance = create_mocked_bot(trading_enabled=True)
+        
+        update = MockUpdate().with_message()
+        
+        await bot.status_cmd(update, MockContext())
+        
+        update.message.reply_text.assert_called()
+        reply_text = update.message.reply_text.call_args[0][0]
+        assert "Servidor Binance: TESTNET" in reply_text, f"Expected 'Servidor Binance: TESTNET' in reply, got: {reply_text}"
+        assert "Modo: TESTNET" in reply_text, f"Expected 'Modo: TESTNET' in reply, got: {reply_text}"
+        
+        print(f"  [OK] /estado shows 'Servidor Binance: TESTNET'")
+        print(f"  [OK] /estado shows 'Modo: TESTNET' (internal bot mode)")
+    
+    return True
+
+
+async def test_status_cmd_shows_server_real():
+    """Test /estado shows 'Servidor Binance: REAL' when config.BINANCE_TESTNET=False."""
+    print("\n[TEST Status CMD] Shows REAL server...")
+    
+    # Patch config.BINANCE_TESTNET to False
+    with patch('config.BINANCE_TESTNET', False):
+        bot, mock_binance = create_mocked_bot(trading_enabled=True)
+        
+        update = MockUpdate().with_message()
+        
+        await bot.status_cmd(update, MockContext())
+        
+        update.message.reply_text.assert_called()
+        reply_text = update.message.reply_text.call_args[0][0]
+        assert "Servidor Binance: REAL" in reply_text, f"Expected 'Servidor Binance: REAL' in reply, got: {reply_text}"
+        assert "Modo: TESTNET" in reply_text, f"Expected 'Modo: TESTNET' (internal bot mode stays TESTNET), got: {reply_text}"
+        
+        print(f"  [OK] /estado shows 'Servidor Binance: REAL'")
+        print(f"  [OK] /estado shows 'Modo: TESTNET' (internal bot mode distinct from server)")
+    
+    return True
+
+
+async def test_startup_logs_server():
+    """Test that startup logs the real Binance server (TESTNET or REAL)."""
+    print("\n[TEST Startup Log] Logs real Binance server...")
+    
+    from telegram_bot import TelegramBot
+    from binance_api import BinanceAPI
+    from unittest.mock import create_autospec
+    
+    # Test with TESTNET
+    with patch('config.BINANCE_TESTNET', True):
+        mock_binance = create_autospec(BinanceAPI, instance=True)
+        mock_binance.get_current_price.return_value = 50000.0
+        mock_binance.place_order.return_value = {"orderId": 12345, "status": "FILLED"}
+        mock_binance.cancel_open_entry_orders.return_value = []
+        mock_binance.get_total_account_value_usdt.return_value = Decimal('10000.0')
+        mock_binance.get_all_balances.return_value = {"USDT": Decimal('10000.0')}
+        mock_binance.get_futures_balances.return_value = {}
+        mock_binance.get_deposit_withdraw_history.return_value = []
+        mock_binance.get_open_positions.return_value = {}
+        mock_binance.check_stop_loss_filled_recently.return_value = False
+        mock_binance.get_symbol_ticker.return_value = {"price": "50000.0"}
+        mock_binance.get_historical_data.return_value = Mock()
+        mock_binance.get_order_history.return_value = []
+        mock_binance.validate_order_params.return_value = (0.001, None, None)
+        
+        with patch('telegram_bot.BinanceAPI', return_value=mock_binance):
+            with patch.object(logger, 'info') as mock_logger_info:
+                bot = TelegramBot(trading_enabled=False)
+                bot.binance_api = mock_binance
+                
+                # Check log contains server info
+                log_calls = [str(c) for c in mock_logger_info.call_args_list]
+                server_log = [c for c in log_calls if 'Servidor Binance' in c]
+                assert len(server_log) > 0, f"Expected 'Servidor Binance' in logs, got: {log_calls}"
+                assert 'TESTNET' in server_log[0], f"Expected TESTNET in log, got: {server_log[0]}"
+                print(f"  [OK] Startup logs 'Servidor Binance: TESTNET'")
+    
+    # Test with REAL
+    with patch('config.BINANCE_TESTNET', False):
+        mock_binance2 = create_autospec(BinanceAPI, instance=True)
+        mock_binance2.get_current_price.return_value = 50000.0
+        mock_binance2.place_order.return_value = {"orderId": 12345, "status": "FILLED"}
+        mock_binance2.cancel_open_entry_orders.return_value = []
+        mock_binance2.get_total_account_value_usdt.return_value = Decimal('10000.0')
+        mock_binance2.get_all_balances.return_value = {"USDT": Decimal('10000.0')}
+        mock_binance2.get_futures_balances.return_value = {}
+        mock_binance2.get_deposit_withdraw_history.return_value = []
+        mock_binance2.get_open_positions.return_value = {}
+        mock_binance2.check_stop_loss_filled_recently.return_value = False
+        mock_binance2.get_symbol_ticker.return_value = {"price": "50000.0"}
+        mock_binance2.get_historical_data.return_value = Mock()
+        mock_binance2.get_order_history.return_value = []
+        mock_binance2.validate_order_params.return_value = (0.001, None, None)
+        
+        with patch('telegram_bot.BinanceAPI', return_value=mock_binance2):
+            with patch.object(logger, 'info') as mock_logger_info:
+                bot2 = TelegramBot(trading_enabled=False)
+                bot2.binance_api = mock_binance2
+                
+                # Check log contains server info
+                log_calls = [str(c) for c in mock_logger_info.call_args_list]
+                server_log = [c for c in log_calls if 'Servidor Binance' in c]
+                assert len(server_log) > 0, f"Expected 'Servidor Binance' in logs, got: {log_calls}"
+                assert 'REAL' in server_log[0], f"Expected REAL in log, got: {server_log[0]}"
+                print(f"  [OK] Startup logs 'Servidor Binance: REAL'")
+    
+    return True
+
+
+async def test_get_open_positions_raises_binancedataerror():
+    """Test 5: get_open_positions with client throwing exception raises BinanceDataError."""
+    print("\n[TEST 5] get_open_positions raises BinanceDataError on client exception...")
+    
+    from binance_api import BinanceAPI, BinanceDataError
+    from unittest.mock import MagicMock
+    
+    # Create REAL BinanceAPI with mocked client that raises exception
+    with patch('binance_api.Client'):
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        api.client.get_account.side_effect = Exception("Binance API error: -2015 Invalid API-key")
+        
+        try:
+            result = api.get_open_positions()
+            print(f"  [FAIL] Expected BinanceDataError, got result: {result}")
+            return False
+        except BinanceDataError as e:
+            assert e.error_type == "Exception"
+            assert e.code == -1
+            print(f"  [OK] BinanceDataError raised: {e}")
+            return True
+        except Exception as e:
+            print(f"  [FAIL] Unexpected exception: {type(e).__name__}: {e}")
+            return False
+
+
+async def test_position_query_fails_total_value_works_order_rejected():
+    """Test 6: Position query fails but total value works -> order rejected."""
+    print("\n[TEST 6] Position query fails, total value works -> order rejected...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    # Make get_open_positions raise BinanceDataError
+    from binance_api import BinanceDataError
+    mock_binance.get_open_positions.side_effect = BinanceDataError("BinanceAPIException", -2015, "Invalid API-key")
+    
+    # But get_total_account_value_usdt should work (it calls get_all_balances which would also fail in real scenario)
+    # For this test, we mock get_all_balances to return valid data
+    mock_binance.get_all_balances.return_value = {"USDT": Decimal('10000.0'), "BTC": Decimal('0.1')}
+    mock_binance.get_symbol_ticker.return_value = {"price": "50000.0"}
+    mock_binance.get_current_price.return_value = 50000.0
+    
+    # Try to check risk limits - should fail due to BinanceDataError from get_open_positions
+    result = await bot._check_risk_limits('BUY', 'BTCUSDT', 0.001)
+    
+    assert result[0] == False, f"Expected order to be rejected, got: {result}"
+    assert "No se pudo consultar posiciones en Binance" in result[1], f"Expected Binance data error message, got: {result[1]}"
+    assert "BinanceAPIException" in result[1] or "codigo -2015" in result[1], f"Expected error type/code in message, got: {result[1]}"
+    
+    print(f"  [OK] Order rejected with expected message")
+    return True
+
+
+async def test_balance_command_shows_warning_not_empty():
+    """Test 7: /balance with error shows warning, not 'Sin balances'."""
+    print("\n[TEST 7] /balance shows warning on error, not 'Sin balances'...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    # Make get_all_balances raise BinanceDataError
+    from binance_api import BinanceDataError
+    mock_binance.get_all_balances.side_effect = BinanceDataError("BinanceAPIException", -2015, "Invalid API-key")
+    mock_binance.get_futures_balances.side_effect = BinanceDataError("BinanceAPIException", -2015, "Invalid API-key")
+    mock_binance.get_total_account_value_usdt.side_effect = BinanceDataError("BinanceAPIException", -2015, "Invalid API-key")
+    
+    update = MockUpdate().with_message()
+    update.message.reply_text = AsyncMock()
+    
+    await bot.balance(update, MockContext())
+    
+    update.message.reply_text.assert_called()
+    reply_text = update.message.reply_text.call_args[0][0]
+    
+# Should show warning, not "Sin balances" or "0.00 USDT"
+    assert "[WARNING] No se pudo consultar Binance" in reply_text or "No se pudo consultar Binance" in reply_text, f"Expected warning message, got: {reply_text}"
+    assert "BinanceAPIException" in reply_text or "codigo -2015" in reply_text, f"Expected error type/code in message, got: {reply_text}"
+    assert "Sin balances" not in reply_text, f"Should not show 'Sin balances', got: {reply_text}"
+    assert "0.00 USDT" not in reply_text, f"Should not show 0.00 USDT, got: {reply_text}"
+    
+    print(f"  [OK] /balance shows warning (no 'Sin balances' or '0.00 USDT')")
+    return True
+
 
 async def run_all_tests():
     """Run all tests."""
@@ -1542,6 +1741,12 @@ async def run_all_tests():
         ("TEST Mode Real Reverts", test_mode_real_reverts_on_restart),
         ("TEST No Duplicate Methods", test_no_duplicate_methods),
         ("TEST Daily Loss Zero Base", test_daily_loss_zero_base),
+        ("TEST Status CMD - TESTNET server", test_status_cmd_shows_server_testnet),
+        ("TEST Status CMD - REAL server", test_status_cmd_shows_server_real),
+        ("TEST Startup Log - Server", test_startup_logs_server),
+        ("TEST 5 - get_open_positions raises BinanceDataError", test_get_open_positions_raises_binancedataerror),
+        ("TEST 6 - Position query fails -> order rejected", test_position_query_fails_total_value_works_order_rejected),
+        ("TEST 7 - /balance shows warning", test_balance_command_shows_warning_not_empty),
     ]
     
     for name, test_func in tests:
