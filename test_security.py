@@ -69,7 +69,7 @@ tests_classification = [
     (4, "Confirmation flow 60s expiry", "STATIC: constant check"),
     (5, "Emergency stop cancels entry only", "STATIC: text search"),
     (6, "State persistence atomic write", "STATIC: text search"),
-    (7, "Trading starts disabled", "STATIC: text search"),
+    (7, "Trading starts disabled (behavioral)", "BEHAVIORAL"),
     (8, "Mode real reverts on restart", "STATIC: text search"),
     (9, "Daily loss uses total account value", "STATIC: text search"),
     (10, "Withdraw command removed", "STATIC: text search"),
@@ -318,20 +318,72 @@ except Exception as e:
 
 
 # =====================================================================
-# TEST 7: Trading starts disabled (STATIC)
+# TEST 7: Trading starts disabled (BEHAVIORAL)
 # =====================================================================
-print("\n[STATIC: TEST 7] Trading starts disabled...")
-try:
-    from telegram_bot import TelegramBot
-    import inspect
-    
-    source = inspect.getsource(TelegramBot.__init__)
-    assert "self.trading_enabled = False" in source, \
-        "Trading not forced to False at startup"
-    print("  [OK] trading_enabled = False at startup")
-except Exception as e:
-    print(f"  [FAIL] {e}")
-    sys.exit(1)
+async def test_trading_starts_disabled_behavioral():
+    print("\n[BEHAVIORAL TEST 7] Trading starts disabled even if state file says enabled...")
+    try:
+        import tempfile
+        import json
+        from pathlib import Path
+        from telegram_bot import TelegramBot
+        from binance_api import BinanceAPI
+        from unittest.mock import create_autospec, patch
+        
+        # Create a temp state file with trading_enabled=true and mode_real=true
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+            json.dump({
+                'trading_enabled': True,
+                'mode_real': True,
+                'daily_loss_base': 10000.0,
+                'daily_loss_date': '2024-01-01',
+                'orders_today': 5,
+                'orders_date': '2024-01-01',
+                'cooldowns': {'BTCUSDT': 1234567890},
+                'daily_loss_pct': 1.0
+            }, f)
+            temp_state_file = f.name
+        
+        try:
+            # Create mocked bot
+            mock_binance = create_autospec(BinanceAPI, instance=True)
+            mock_binance.get_current_price.return_value = 50000.0
+            mock_binance.place_order.return_value = {"orderId": 12345, "status": "FILLED"}
+            mock_binance.cancel_open_entry_orders.return_value = []
+            mock_binance.get_total_account_value_usdt.return_value = 10000.0
+            mock_binance.get_all_balances.return_value = {"USDT": 10000.0}
+            mock_binance.get_futures_balances.return_value = {}
+            mock_binance.get_deposit_withdraw_history.return_value = []
+            mock_binance.get_open_positions.return_value = {}
+            mock_binance.check_stop_loss_filled_recently.return_value = False
+            mock_binance.get_symbol_ticker.return_value = {"price": "50000.0"}
+            mock_binance.get_historical_data.return_value = Mock()
+            mock_binance.get_order_history.return_value = []
+            mock_binance.validate_order_params.return_value = (0.001, None, None)
+            
+            # Patch STATE_FILE to point to our temp file
+            with patch('config.STATE_FILE', temp_state_file):
+                with patch('telegram_bot.BinanceAPI', return_value=mock_binance):
+                    bot = TelegramBot(trading_enabled=False)
+                    bot.binance_api = mock_binance
+            
+            # Verify trading_enabled is False (forced at startup)
+            assert bot.trading_enabled == False, f"Expected trading_enabled=False, got {bot.trading_enabled}"
+            print("  [OK] trading_enabled forced to False at startup")
+            
+            # Verify mode_real is False (forced at startup)
+            assert bot.mode_real == False, f"Expected mode_real=False, got {bot.mode_real}"
+            print("  [OK] mode_real forced to False at startup")
+            
+        finally:
+            # Clean up temp file
+            Path(temp_state_file).unlink(missing_ok=True)
+        
+    except Exception as e:
+        print(f"  [FAIL] {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
 
 
 # =====================================================================
@@ -717,6 +769,7 @@ except Exception as e:
 # =====================================================================
 async def run_behavioral_tests():
     await test_admin_only_behavioral()
+    await test_trading_starts_disabled_behavioral()
 
 
 if __name__ == '__main__':
@@ -737,7 +790,7 @@ if __name__ == '__main__':
     print("  - Mode real requires phrase, reverts on restart (STATIC)")
     print("  - Daily loss uses total account value in USDT (STATIC)")
     print("  - Withdraw removed, invest redirected (STATIC)")
-    print("  - State persistence atomic, trading disabled at start (STATIC)")
+    print("  - State persistence atomic, trading disabled at start (BEHAVIORAL)")
     print("  - Testnet default true, fail-closed admin validation (BEHAVIORAL)")
     print("  - Cooldown from stop loss fills (not /stop) (STATIC)")
     print("  - Fail-closed on limit errors (STATIC)")

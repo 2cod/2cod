@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 # Audit logger (no secrets)
 audit_logger = logging.getLogger("audit")
 audit_logger.setLevel(logging.INFO)
-audit_handler = logging.FileHandler("audit.log")
+audit_log_path = os.environ.get("AUDIT_LOG_PATH", "audit.log")
+audit_handler = logging.FileHandler(audit_log_path)
 audit_handler.setFormatter(logging.Formatter('%(asctime)s - %(message)s'))
 audit_logger.addHandler(audit_handler)
 audit_logger.propagate = False
@@ -126,8 +127,12 @@ class TelegramBot:
                 with open(self.state_file, 'r') as f:
                     data = json.load(f)
                 
+                # Check if state file has trading_enabled=true (should be forced OFF)
+                saved_trading = data.get('trading_enabled', False)
+                saved_mode_real = data.get('mode_real', False)
+                
                 # Restore state
-                self.trading_enabled = data.get('trading_enabled', False)
+                self.trading_enabled = False  # Always start with trading disabled
                 self.mode_real = False  # Never persist real mode across restarts
                 self.daily_loss_base = data.get('daily_loss_base')
                 self.daily_loss_date = data.get('daily_loss_date')
@@ -136,7 +141,11 @@ class TelegramBot:
                 self.cooldowns = data.get('cooldowns', {})  # symbol -> timestamp
                 self.daily_loss_pct = data.get('daily_loss_pct', 0.0)
                 
-                logger.info(f"State loaded: trading={'ON' if self.trading_enabled else 'OFF'}")
+                # Log explicitly if state file had trading enabled
+                if saved_trading:
+                    logger.info("State loaded (trading forced OFF at startup)")
+                else:
+                    logger.info(f"State loaded: trading=OFF")
             except (json.JSONDecodeError, KeyError) as e:
                 logger.error(f"State file corrupt: {e}. Starting with trading DISABLED.")
                 self._reset_state()

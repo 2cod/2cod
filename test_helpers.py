@@ -7,45 +7,24 @@ This module MUST be imported FIRST in every test file before any project imports
 import os
 import sys
 import socket
+import tempfile
+import shutil
+import hashlib
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-# Fake environment variables that config.py expects
-FAKE_ENV_VARS = {
-    "API_KEY": "test_key_12345",
-    "API_SECRET": "test_secret_67890",
-    "TELEGRAM_TOKEN": "test_token:123456789",
-    "TELEGRAM_ADMIN_ID": "123456789",
-    "BINANCE_TESTNET": "true",
-    "BINANCE_SPOT_MARKETS": '["BTCUSDT", "ETHUSDT"]',
-    "BINANCE_FUTURES_MARKETS": '["BTCUSDT", "ETHUSDT"]',
-    "BINANCE_DEFAULT_CANDLE_LIMIT": "300",
-    "BINANCE_SPOT_CANDLE_LIMIT": "300",
-    "BINANCE_FUTURES_CANDLE_LIMIT": "300",
-    "INDICATORS_RSI_PERIOD": "14",
-    "INDICATORS_EMA_FAST": "50",
-    "INDICATORS_EMA_SLOW": "200",
-    "RISK_STOP_LOSS_PCT": "0.02",
-    "RISK_TAKE_PROFIT_PCT": "0.04",
-    "RISK_MAX_ORDER_USDT": "500.0",
-    "RISK_MAX_OPEN_POSITIONS": "3",
-    "RISK_MAX_ORDERS_PER_DAY": "10",
-    "RISK_MAX_DAILY_LOSS_PCT": "5.0",
-    "RISK_COOLDOWN_HOURS_AFTER_STOP": "4.0",
-    "RISK_MIN_POSITION_VALUE_USDT": "10.0",
-    "DATA_QUALITY_USE_CLOSED_CANDLES_ONLY": "true",
-    "DATA_QUALITY_MIN_CANDLES_FOR_EMA50": "50",
-    "DATA_QUALITY_MIN_CANDLES_FOR_EMA200": "200",
-    "DATA_QUALITY_MIN_CANDLES_FOR_RSI": "14",
-    "SECURITY_PRICE_SLIPPAGE_PCT": "1.0",
-    "SECURITY_CONFIRMATION_PHRASE_REAL": "ENTIENDO QUE ESTO USA DINERO REAL Y ACEPTO EL RIESGO",
-    "SECURITY_ADMIN_ID_REQUIRED": "true",
-    "DAILY_LOSS_TIMEZONE": "America/Tijuana",
-    "STATE_FILE": "bot_state.json",
-    "LOGGING_LEVEL": "INFO",
-    "LOGGING_FORMAT": "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    "TELEGRAM_MAX_MESSAGE_LEN": "4000",
-    "TELEGRAM_PARSE_MODE": "HTML",
-}
+# Store the real file paths to monitor
+_REAL_STATE_FILE = Path("bot_state.json")
+_REAL_AUDIT_LOG = Path("audit.log")
+
+# Store file hashes and mtimes before tests
+_real_state_hash = None
+_real_state_mtime = None
+_real_audit_hash = None
+_real_audit_mtime = None
+
+# Temp directory for tests
+_test_temp_dir = None
 
 # Store original functions
 _original_connect = socket.socket.connect
@@ -83,6 +62,52 @@ def _noop_load_dotenv(*args, **kwargs):
     return False
 
 
+def _hash_file(path: Path) -> str:
+    """Compute SHA256 hash of a file."""
+    if not path.exists():
+        return ""
+    hasher = hashlib.sha256()
+    with open(path, 'rb') as f:
+        hasher.update(f.read())
+    return hasher.hexdigest()
+
+
+def _record_real_file_state():
+    """Record the state of real project files before tests."""
+    global _real_state_hash, _real_state_mtime, _real_audit_hash, _real_audit_mtime
+    _real_state_hash = _hash_file(_REAL_STATE_FILE)
+    _real_audit_hash = _hash_file(_REAL_AUDIT_LOG)
+    _real_state_mtime = _REAL_STATE_FILE.stat().st_mtime if _REAL_STATE_FILE.exists() else None
+    _real_audit_mtime = _REAL_AUDIT_LOG.stat().st_mtime if _REAL_AUDIT_LOG.exists() else None
+
+
+def _check_real_files_unchanged():
+    """Check that real project files were not modified during tests."""
+    if _real_state_hash is None:
+        return True  # Not recorded yet
+    
+    current_state_hash = _hash_file(_REAL_STATE_FILE)
+    current_audit_hash = _hash_file(_REAL_AUDIT_LOG)
+    current_state_mtime = _REAL_STATE_FILE.stat().st_mtime if _REAL_STATE_FILE.exists() else None
+    current_audit_mtime = _REAL_AUDIT_LOG.stat().st_mtime if _REAL_AUDIT_LOG.exists() else None
+    
+    changed = []
+    if _real_state_hash != current_state_hash:
+        changed.append(f"STATE_FILE: hash changed from {_real_state_hash[:16]}... to {current_state_hash[:16]}...")
+    if _real_audit_hash != current_audit_hash:
+        changed.append(f"AUDIT_LOG: hash changed from {_real_audit_hash[:16]}... to {current_audit_hash[:16]}...")
+    if _real_state_mtime != current_state_mtime:
+        changed.append(f"STATE_FILE: mtime changed from {_real_state_mtime} to {current_state_mtime}")
+    if _real_audit_mtime != current_audit_mtime:
+        changed.append(f"AUDIT_LOG: mtime changed from {_real_audit_mtime} to {current_audit_mtime}")
+    
+    if changed:
+        error_msg = "REAL PROJECT FILES MODIFIED DURING TESTS:\n" + "\n".join(f"  - {c}" for c in changed)
+        raise RuntimeError(error_msg)
+    
+    return True
+
+
 # Flag to track if setup has been called
 _setup_called = False
 
@@ -92,31 +117,79 @@ def setup_test_env():
     Set up isolated test environment. Call this BEFORE importing any project modules.
     
     Does:
-    1. Sets fake environment variables for all config requirements (as JSON arrays for lists)
-    2. Patches dotenv.load_dotenv to no-op (prevents reading real .env)
-    3. Blocks socket.socket.connect and socket.create_connection (RuntimeError on external connections)
-    4. Adds project root to sys.path
+    1. Creates a temporary directory for test files
+    2. Sets STATE_FILE and AUDIT_LOG_PATH env vars to point to temp directory
+    3. Sets fake environment variables for all config requirements (as JSON arrays for lists)
+    4. Patches dotenv.load_dotenv to no-op (prevents reading real .env)
+    5. Blocks socket.socket.connect and socket.create_connection (RuntimeError on external connections)
+    6. Adds project root to sys.path
+    7. Records state of real project files to detect modifications
     """
-    global _setup_called
+    global _setup_called, _test_temp_dir
     if _setup_called:
         return
     _setup_called = True
     
-    # 1. Set fake environment variables
+    # 0. Create temp directory and record real file state
+    _test_temp_dir = Path(tempfile.mkdtemp(prefix="binance_bot_test_"))
+    _record_real_file_state()
+    
+    # 1. Set paths to temp directory
+    os.environ["STATE_FILE"] = str(_test_temp_dir / "bot_state.json")
+    os.environ["AUDIT_LOG_PATH"] = str(_test_temp_dir / "audit.log")
+    
+    # 2. Set fake environment variables
+    # Use JSON arrays for list fields to avoid pydantic merging issues
+    FAKE_ENV_VARS = {
+        "API_KEY": "test_key_12345",
+        "API_SECRET": "test_secret_67890",
+        "TELEGRAM_TOKEN": "test_token:123456789",
+        "TELEGRAM_ADMIN_ID": "123456789",
+        "BINANCE_TESTNET": "true",
+        "BINANCE_SPOT_MARKETS": '["BTCUSDT", "ETHUSDT"]',
+        "BINANCE_FUTURES_MARKETS": '["BTCUSDT", "ETHUSDT"]',
+        "BINANCE_DEFAULT_CANDLE_LIMIT": "300",
+        "BINANCE_SPOT_CANDLE_LIMIT": "300",
+        "BINANCE_FUTURES_CANDLE_LIMIT": "300",
+        "INDICATORS_RSI_PERIOD": "14",
+        "INDICATORS_EMA_FAST": "50",
+        "INDICATORS_EMA_SLOW": "200",
+        "RISK_STOP_LOSS_PCT": "0.02",
+        "RISK_TAKE_PROFIT_PCT": "0.04",
+        "RISK_MAX_ORDER_USDT": "500.0",
+        "RISK_MAX_OPEN_POSITIONS": "3",
+        "RISK_MAX_ORDERS_PER_DAY": "10",
+        "RISK_MAX_DAILY_LOSS_PCT": "5.0",
+        "RISK_COOLDOWN_HOURS_AFTER_STOP": "4.0",
+        "RISK_MIN_POSITION_VALUE_USDT": "10.0",
+        "DATA_QUALITY_USE_CLOSED_CANDLES_ONLY": "true",
+        "DATA_QUALITY_MIN_CANDLES_FOR_EMA50": "50",
+        "DATA_QUALITY_MIN_CANDLES_FOR_EMA200": "200",
+        "DATA_QUALITY_MIN_CANDLES_FOR_RSI": "14",
+        "SECURITY_PRICE_SLIPPAGE_PCT": "1.0",
+        "SECURITY_CONFIRMATION_PHRASE_REAL": "ENTIENDO QUE ESTO USA DINERO REAL Y ACEPTO EL RIESGO",
+        "SECURITY_ADMIN_ID_REQUIRED": "true",
+        "DAILY_LOSS_TIMEZONE": "America/Tijuana",
+        "LOGGING_LEVEL": "INFO",
+        "LOGGING_FORMAT": "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        "TELEGRAM_MAX_MESSAGE_LEN": "4000",
+        "TELEGRAM_PARSE_MODE": "HTML",
+    }
+    
     for key, value in FAKE_ENV_VARS.items():
         os.environ[key] = value
     
-    # 2. Patch dotenv.load_dotenv to no-op
+    # 3. Patch dotenv.load_dotenv to no-op
     if _original_load_dotenv:
         import dotenv
         dotenv.load_dotenv = _noop_load_dotenv
     
-    # 3. Block network connections
+    # 4. Block network connections
     socket.socket.connect = _blocked_connect
     socket.create_connection = _blocked_create_connection
     
-    # 4. Add project root to path
-    project_root = os.path.dirname(os.path.abspath(__file__))
+    # 5. Add project root to path
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
@@ -128,6 +201,9 @@ def patch_config_settings():
     """
     import config
     from config import Settings, BinanceConfig, TelegramConfig, IndicatorsConfig, RiskConfig, DataQualityConfig, SecurityConfig, DailyLossConfig, StateConfig, LoggingConfig
+    
+    # Use the temp directory for state file
+    state_file_path = os.environ.get("STATE_FILE", "test_bot_state.json")
     
     # Create mock settings
     mock_settings = Settings(
@@ -181,7 +257,7 @@ def patch_config_settings():
             timezone="America/Tijuana",
         ),
         state=StateConfig(
-            file="bot_state.json",
+            file=state_file_path,
         ),
         logging=LoggingConfig(
             level="INFO",
@@ -235,7 +311,17 @@ def patch_config_settings():
 
 
 def teardown_test_env():
-    """Restore original environment (for cleanup between tests if needed)."""
+    """Restore original environment and check real files unchanged."""
+    global _test_temp_dir
+    
+    # Check that real project files were not modified
+    _check_real_files_unchanged()
+    
+    # Clean up temp directory
+    if _test_temp_dir and _test_temp_dir.exists():
+        shutil.rmtree(_test_temp_dir)
+    _test_temp_dir = None
+    
     # Restore network functions
     socket.socket.connect = _original_connect
     socket.create_connection = _original_create_connection
@@ -245,8 +331,23 @@ def teardown_test_env():
         import dotenv
         dotenv.load_dotenv = _original_load_dotenv
     
-    # Clear fake env vars (optional - they'll be overridden by next setup_test_env call)
-    for key in FAKE_ENV_VARS:
+    # Clear test env vars
+    test_env_keys = [
+        "STATE_FILE", "AUDIT_LOG_PATH",
+        "API_KEY", "API_SECRET", "TELEGRAM_TOKEN", "TELEGRAM_ADMIN_ID",
+        "BINANCE_TESTNET", "BINANCE_SPOT_MARKETS", "BINANCE_FUTURES_MARKETS",
+        "BINANCE_DEFAULT_CANDLE_LIMIT", "BINANCE_SPOT_CANDLE_LIMIT", "BINANCE_FUTURES_CANDLE_LIMIT",
+        "INDICATORS_RSI_PERIOD", "INDICATORS_EMA_FAST", "INDICATORS_EMA_SLOW",
+        "RISK_STOP_LOSS_PCT", "RISK_TAKE_PROFIT_PCT", "RISK_MAX_ORDER_USDT",
+        "RISK_MAX_OPEN_POSITIONS", "RISK_MAX_ORDERS_PER_DAY", "RISK_MAX_DAILY_LOSS_PCT",
+        "RISK_COOLDOWN_HOURS_AFTER_STOP", "RISK_MIN_POSITION_VALUE_USDT",
+        "DATA_QUALITY_USE_CLOSED_CANDLES_ONLY", "DATA_QUALITY_MIN_CANDLES_FOR_EMA50",
+        "DATA_QUALITY_MIN_CANDLES_FOR_EMA200", "DATA_QUALITY_MIN_CANDLES_FOR_RSI",
+        "SECURITY_PRICE_SLIPPAGE_PCT", "SECURITY_CONFIRMATION_PHRASE_REAL", "SECURITY_ADMIN_ID_REQUIRED",
+        "DAILY_LOSS_TIMEZONE", "LOGGING_LEVEL", "LOGGING_FORMAT",
+        "TELEGRAM_MAX_MESSAGE_LEN", "TELEGRAM_PARSE_MODE",
+    ]
+    for key in test_env_keys:
         if key in os.environ:
             del os.environ[key]
 
