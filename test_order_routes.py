@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 AST-based test to detect unauthorized order calls.
-Scans all .py files (excluding .venv, tests) for forbidden order methods.
+Scans all production .py files (excluding .venv, tests, __pycache__) for forbidden order methods.
 Run with: python test_order_routes.py
 """
 
@@ -30,14 +30,29 @@ FORBIDDEN_METHODS = {
     'futures_create_oco_order',
 }
 
+# Files where forbidden methods ARE allowed (central order functions)
 ALLOWED_FILES = {
     'binance_api.py',  # Central place_order() and _place_oco_order()
 }
 
+# Method names allowed inside ALLOWED_FILES
 ALLOWED_IN_BINANCE_API = {
     'place_order',
     '_place_oco_order',
 }
+
+# Test files that should be excluded from scanning
+TEST_FILE_PATTERNS = [
+    'test_*.py',
+    '*_test.py',
+]
+
+def is_test_file(filename: str) -> bool:
+    """Check if a file is a test file."""
+    for pattern in TEST_FILE_PATTERNS:
+        if fnmatch.fnmatch(filename, pattern):
+            return True
+    return False
 
 def scan_file(filepath: str) -> list:
     """Scan a Python file for forbidden method calls."""
@@ -99,20 +114,20 @@ def scan_file(filepath: str) -> list:
     return violations
 
 def main():
-    # Find all .py files
+    # Find all production .py files (excluding test files, .venv, __pycache__, .git)
     python_files = []
     for root, dirs, files in os.walk('.'):
-        # Skip .venv, __pycache__, .git
+        # Skip .venv, __pycache__, .git, .github
         dirs[:] = [d for d in dirs if d not in ('.venv', '__pycache__', '.git', '.github')]
         
         for f in files:
             if f.endswith('.py'):
                 full = os.path.join(root, f)
                 # Skip test files
-                if not (f.startswith('test_') or f.endswith('_test.py')):
+                if not is_test_file(f):
                     python_files.append(full)
     
-    print(f"Scanning {len(python_files)} Python files...")
+    print(f"Scanning {len(python_files)} Python files (production only)...")
     
     all_violations = []
     for f in python_files:
