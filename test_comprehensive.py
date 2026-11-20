@@ -1808,7 +1808,7 @@ async def run_all_tests():
 
 
 async def test_no_legacy_callback_format():
-    """Test that no legacy callback_data format (with underscores) exists in telegram_bot.py.
+    """Test that no legacy callback_data format (with underscores, no pipe) exists in telegram_bot.py.
     Uses grep to search for patterns like confirm_, cancel_, sl_down_, etc. in callback_data contexts."""
     print("\n[TEST No Legacy Callback Format] Searching for legacy callback_data format...")
     
@@ -1816,13 +1816,15 @@ async def test_no_legacy_callback_format():
     import os
     
     # Patterns to search for (legacy underscore format) - only in callback_data assignments
+    # Legacy format: action_identifier (e.g., "cancel_12345_BUY_BTCUSDT") - NO pipe separator
+    # New format: action|...|order_id (e.g., "cancel|12345_BUY_BTCUSDT" or "cancel_oco_first|12345_BUY_BTCUSDT")
     legacy_patterns = [
-        r'callback_data\s*=\s*[f""]*confirm_',
-        r'callback_data\s*=\s*[f""]*cancel_',
-        r'callback_data\s*=\s*[f""]*sl_down_',
-        r'callback_data\s*=\s*[f""]*sl_up_',
-        r'callback_data\s*=\s*[f""]*tp_down_',
-        r'callback_data\s*=\s*[f""]*tp_up_',
+        r'callback_data\s*=\s*[f""]*confirm_[^|]*$',  # confirm_... without pipe
+        r'callback_data\s*=\s*[f""]*cancel_[^|]*$',  # cancel_... without pipe
+        r'callback_data\s*=\s*[f""]*sl_down_[^|]*$', # sl_down_... without pipe
+        r'callback_data\s*=\s*[f""]*sl_up_[^|]*$',   # sl_up_... without pipe
+        r'callback_data\s*=\s*[f""]*tp_down_[^|]*$', # tp_down_... without pipe
+        r'callback_data\s*=\s*[f""]*tp_up_[^|]*$',   # tp_up_... without pipe
     ]
     
     project_root = os.path.dirname(os.path.abspath(__file__))

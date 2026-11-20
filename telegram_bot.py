@@ -504,6 +504,24 @@ class TelegramBot:
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "no_price")
             return
         
+        # Check for open OCO orders on SELL
+        if side == "SELL":
+            oco_orders = await asyncio.to_thread(self.binance_api.get_open_oco_orders, symbol)
+            if oco_orders:
+                # Store OCO info in pending order for confirmation message
+                oco_info = {
+                    'has_oco': True,
+                    'oco_orders': oco_orders,
+                    'oco_count': len(oco_orders)
+                }
+                # Log the OCO detection
+                logger.warning(f"SELL order for {symbol} with {len(oco_orders)} open OCO order(s)")
+                self._audit_log_event("OCO_DETECTED_ON_SELL", f"symbol={symbol} oco_count={len(oco_orders)}")
+            else:
+                oco_info = {'has_oco': False}
+        else:
+            oco_info = {'has_oco': False}
+        
         estimated_cost = quantity * current_price
         
         # Calculate default SL/TP only for BUY orders
@@ -529,7 +547,8 @@ class TelegramBot:
             'take_profit': default_tp,
             'expires_at': time.time() + CONFIRMATION_TIMEOUT,
             'message_id': None,
-            'chat_id': update.effective_chat.id
+            'chat_id': update.effective_chat.id,
+            'oco_info': oco_info
         }
         
         # Send confirmation with inline buttons
@@ -577,24 +596,53 @@ class TelegramBot:
             ]
         else:
             # SELL orders: no SL/TP, no buttons for them
-            text = (
-                f"{side_emoji} Confirmar orden {order['side']}\n"
-                f"Símbolo: {order['symbol']}\n"
-                f"Cantidad: {order['quantity']}\n"
-                f"Precio estimado: {order['current_price']} USDT\n"
-                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
-                f"Modo: {mode}\n"
-                f"⏱ Expira en {CONFIRMATION_TIMEOUT}s\n\n"
-                f"ℹ️ Las ventas en spot no tienen Stop Loss ni Take Profit."
-            )
+            oco_info = order.get('oco_info', {})
             
-            # SELL orders: only confirm/cancel
-            keyboard = [
-                [
-                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
-                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+            if oco_info.get('has_oco'):
+                oco_count = oco_info.get('oco_count', 0)
+                text = (
+                    f"{side_emoji} Confirmar orden {order['side']}\n"
+                    f"Símbolo: {order['symbol']}\n"
+                    f"Cantidad: {order['quantity']}\n"
+                    f"Precio estimado: {order['current_price']} USDT\n"
+                    f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                    f"Modo: {mode}\n"
+                    f"⏱ Expira en {CONFIRMATION_TIMEOUT}s\n\n"
+                    f"⚠️ <b>ADVERTENCIA: OCO ACTIVO DETECTADO</b>\n"
+                    f"Hay {oco_count} orden(es) OCO protectoras abiertas para {order['symbol']}.\n"
+                    f"Si vendes, los stops quedarán huérfanos y podrían ejecutarse duplicando la venta.\n\n"
+                    f"¿Deseas continuar? Se recomienda cancelar el OCO primero con /stop."
+                )
+                
+                # SELL with OCO: show warning + option to cancel OCO first
+                keyboard = [
+                    [
+                        InlineKeyboardButton("✅ Confirmar venta (entiendo el riesgo)", callback_data=f"confirm|{order_id}"),
+                        InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                    ],
+                    [
+                        InlineKeyboardButton("🛑 Cancelar OCO primero (/stop)", callback_data=f"cancel_oco_first|{order_id}")
+                    ]
                 ]
-            ]
+            else:
+                text = (
+                    f"{side_emoji} Confirmar orden {order['side']}\n"
+                    f"Símbolo: {order['symbol']}\n"
+                    f"Cantidad: {order['quantity']}\n"
+                    f"Precio estimado: {order['current_price']} USDT\n"
+                    f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                    f"Modo: {mode}\n"
+                    f"⏱ Expira en {CONFIRMATION_TIMEOUT}s\n\n"
+                    f"ℹ️ Las ventas en spot no tienen Stop Loss ni Take Profit."
+                )
+                
+                # SELL orders: only confirm/cancel
+                keyboard = [
+                    [
+                        InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                        InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                    ]
+                ]
         
         reply_markup = InlineKeyboardMarkup(keyboard)
         
@@ -644,8 +692,8 @@ class TelegramBot:
         parts = data.split('|')
         action = parts[0]
         
-        if action in ("confirm", "cancel"):
-            # Format: confirm|order_id or cancel|order_id
+        if action in ("confirm", "cancel", "cancel_oco_first"):
+            # Format: confirm|order_id or cancel|order_id or cancel_oco_first|order_id
             if len(parts) != 2:
                 await query.answer("❌ Formato inválido", show_alert=True)
                 return
@@ -696,6 +744,13 @@ class TelegramBot:
             await query.answer()
             await query.edit_message_text("⏳ Ejecutando...")
             await self._execute_order_callback(query, order)
+            return
+        
+        if action == "cancel_oco_first":
+            # User wants to cancel OCO first - we need to run /stop for this symbol
+            await query.answer("🛑 Cancelando OCO...")
+            await query.edit_message_text("🛑 Cancelando OCO protector...\n\nPor favor, ejecuta /stop para cancelar las órdenes OCO abiertas y luego intenta la venta de nuevo.")
+            self._audit_log_event("OCO_CANCEL_REQUESTED", f"symbol={order['symbol']} user_chooses_cancel_oco")
             return
         
         # SL/TP adjustments: action is "sl" or "tp", extra contains direction ("up" or "down")

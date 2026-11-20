@@ -476,6 +476,50 @@ class BinanceAPI:
             logger.error(f"Error cancelling entry orders: {e}")
             return []
 
+    def get_open_oco_orders(self, symbol: Optional[str] = None) -> List[Dict]:
+        """
+        Get open OCO orders for a symbol.
+        OCO orders can be identified by:
+        - orderListId present (for OCO list)
+        - type being 'STOP_LOSS_LIMIT' or 'TAKE_PROFIT_LIMIT' with stopPrice set
+        - or by checking if it's part of an OCO list
+        
+        Args:
+            symbol: Trading pair symbol (optional)
+            
+        Returns:
+            List of OCO order dicts
+        """
+        try:
+            if symbol:
+                orders = self.client.get_open_orders(symbol=symbol)
+            else:
+                orders = self.client.get_open_orders()
+            
+            oco_orders = []
+            for order in orders:
+                # Detect OCO orders:
+                # 1. Has orderListId (Binance OCO list ID)
+                # 2. Type is STOP_LOSS_LIMIT with stopPrice (stop leg of OCO)
+                # 3. Type is TAKE_PROFIT_LIMIT with stopPrice (TP leg of OCO)
+                order_type = order.get('type', '')
+                has_order_list_id = 'orderListId' in order and order['orderListId'] != -1
+                has_stop_price = order.get('stopPrice') is not None and float(order.get('stopPrice', 0)) > 0
+                
+                is_oco = (
+                    has_order_list_id or
+                    (order_type in ('STOP_LOSS_LIMIT', 'TAKE_PROFIT_LIMIT') and has_stop_price)
+                )
+                
+                if is_oco:
+                    oco_orders.append(order)
+            
+            return oco_orders
+            
+        except Exception as e:
+            logger.error(f"Error getting open OCO orders: {e}")
+            return []
+
     def get_current_price(self, symbol: str) -> Optional[float]:
         """Get current price for slippage check."""
         ticker = self.get_symbol_ticker(symbol)
