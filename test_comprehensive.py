@@ -1314,11 +1314,14 @@ async def test_buy_spot_creates_oco():
         assert oco_args[1]['stopPrice'] == '49000.000000', f"Expected stopPrice=49000, got {oco_args[1]['stopPrice']}"
         assert oco_args[1]['price'] == '51000.000000', f"Expected price=51000, got {oco_args[1]['price']}"
         
-        # Verify result is the order from create_order (not the OCO)
-        assert result == {"orderId": 12345, "status": "FILLED"}
+        # Verify result is the order from create_order with OCO info
+        assert result['orderId'] == 12345, f"Expected orderId=12345, got {result.get('orderId')}"
+        assert result['status'] == 'FILLED', f"Expected status=FILLED, got {result.get('status')}"
+        assert result.get('oco_placed') == True, f"Expected oco_placed=True, got {result.get('oco_placed')}"
         
         print(f"  [OK] BUY: create_order called once with side=BUY, create_oco_order called once with side=SELL")
         print(f"  [OK] OCO params: stopPrice=49000, price=51000, side=SELL")
+        print(f"  [OK] Result includes oco_placed=True")
         return True
 
 
@@ -1509,7 +1512,7 @@ async def test_sl_down_callback_format():
 
 
 async def test_status_cmd_shows_server_testnet():
-    """Test /estado shows 'Servidor Binance: TESTNET' when config.BINANCE_TESTNET=True."""
+    """Test /estado shows 'Modo: TESTNET' when config.BINANCE_TESTNET=True."""
     print("\n[TEST Status CMD] Shows TESTNET server...")
     
     # Patch config.BINANCE_TESTNET to True
@@ -1522,11 +1525,9 @@ async def test_status_cmd_shows_server_testnet():
         
         update.message.reply_text.assert_called()
         reply_text = update.message.reply_text.call_args[0][0]
-        assert "Servidor Binance: TESTNET" in reply_text, f"Expected 'Servidor Binance: TESTNET' in reply, got: {reply_text}"
         assert "Modo: TESTNET" in reply_text, f"Expected 'Modo: TESTNET' in reply, got: {reply_text}"
         
-        print(f"  [OK] /estado shows 'Servidor Binance: TESTNET'")
-        print(f"  [OK] /estado shows 'Modo: TESTNET' (internal bot mode)")
+        print(f"  [OK] /estado shows 'Modo: TESTNET' (single source of truth)")
     
     return True
 
@@ -1545,11 +1546,9 @@ async def test_status_cmd_shows_server_real():
         
         update.message.reply_text.assert_called()
         reply_text = update.message.reply_text.call_args[0][0]
-        assert "Servidor Binance: REAL" in reply_text, f"Expected 'Servidor Binance: REAL' in reply, got: {reply_text}"
-        assert "Modo: TESTNET" in reply_text, f"Expected 'Modo: TESTNET' (internal bot mode stays TESTNET), got: {reply_text}"
+        assert "Modo: REAL" in reply_text, f"Expected 'Modo: REAL' in reply, got: {reply_text}"
         
-        print(f"  [OK] /estado shows 'Servidor Binance: REAL'")
-        print(f"  [OK] /estado shows 'Modo: TESTNET' (internal bot mode distinct from server)")
+        print(f"  [OK] /estado shows 'Modo: REAL' (single source of truth)")
     
     return True
 

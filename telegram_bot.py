@@ -196,7 +196,7 @@ class TelegramBot:
     def _audit_log(self, action: str, symbol: str, side: str, quantity: float, 
                    result: str, error: str = "") -> None:
         """Log audit entry without secrets, with mode prefix."""
-        mode_str = "[REAL]" if self.mode_real else "[TESTNET]"
+        mode_str = "[REAL]" if not config.BINANCE_TESTNET else "[TESTNET]"
         audit_logger.info(
             f"{mode_str} action={action} symbol={symbol} side={side} qty={quantity} "
             f"result={result} error={error or 'none'} user={self.admin_id}"
@@ -204,7 +204,7 @@ class TelegramBot:
     
     def _audit_log_event(self, event: str, details: str = "") -> None:
         """Log general audit event with mode prefix."""
-        mode_str = "[REAL]" if self.mode_real else "[TESTNET]"
+        mode_str = "[REAL]" if not config.BINANCE_TESTNET else "[TESTNET]"
         audit_logger.info(f"[EVENT] {mode_str} {event} {details}".strip())
 
     # ==================== ADMIN CHECK ====================
@@ -227,11 +227,11 @@ class TelegramBot:
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handles the /start command."""
         if update.message:
-            mode = "TESTNET" if not self.mode_real else "REAL"
+            server_mode = "REAL" if not config.BINANCE_TESTNET else "TESTNET"
             trading = "ACTIVADO" if self.trading_enabled else "DESACTIVADO"
             await update.message.reply_text(
                 f"🤖 Binance Trading Bot\n"
-                f"Modo: {mode}\n"
+                f"Modo: {server_mode}\n"
                 f"Trading: {trading}\n\n"
                 "Comandos disponibles:\n"
                 "/balance - Ver balances\n"
@@ -253,17 +253,15 @@ class TelegramBot:
     @admin_only
     async def status_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Show bot status."""
-        mode = "TESTNET" if not self.mode_real else "REAL"
-        trading = "ACTIVADO" if self.trading_enabled else "DESACTIVADO"
         server_mode = "REAL" if not config.BINANCE_TESTNET else "TESTNET"
+        trading = "ACTIVADO" if self.trading_enabled else "DESACTIVADO"
         
         # Calculate current daily loss
         loss_pct = await self._calculate_daily_loss_pct()
         
         msg = (
             f"📊 Estado del Bot\n"
-            f"Modo: {mode}\n"
-            f"Servidor Binance: {server_mode}\n"
+            f"Modo: {server_mode}\n"
             f"Trading: {trading}\n"
             f"Pérdida diaria: {self.daily_loss_pct:.2f}% (límite: {config.MAX_DAILY_LOSS_PCT}%)\n"
             f"Órdenes hoy: {self.orders_today}/{config.MAX_ORDERS_PER_DAY}\n"
@@ -875,20 +873,47 @@ class TelegramBot:
             )
             
             if result and 'error' not in result:
-                # Success
+                # Success - check OCO status
                 self.orders_today += 1
                 self._save_state()
                 
                 # Check for stop loss fill to set cooldown
                 await self._check_and_set_cooldown(order['symbol'])
                 
-                self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
+                # Check if OCO was placed successfully
+                oco_error = result.get('oco_error')
+                oco_placed = result.get('oco_placed', False)
                 
-                await query.edit_message_text(
-                    f"✅ {order['side']} EJECUTADO\n"
-                    f"{order['symbol']} | {order['quantity']}\n"
-                    f"SL: {order['stop_loss']} | TP: {order['take_profit']}"
-                )
+                if oco_error:
+                    # Order executed but OCO failed
+                    self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
+                    self._audit_log_event("OCO_FAILED", f"symbol={order['symbol']} error={oco_error}")
+                    
+                    await query.edit_message_text(
+                        f"⚠️ {order['side']} EJECUTADO PERO SIN STOPS\n"
+                        f"{order['symbol']} | {order['quantity']}\n"
+                        f"SL/TP solicitados: SL={order['stop_loss']} TP={order['take_profit']}\n"
+                        f"❌ Los stops NO se colocaron en Binance: {oco_error}\n"
+                        f"⚠️ Revisa la posición manualmente."
+                    )
+                elif oco_placed:
+                    # Order executed with OCO
+                    self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
+                    
+                    await query.edit_message_text(
+                        f"✅ {order['side']} EJECUTADO\n"
+                        f"{order['symbol']} | {order['quantity']}\n"
+                        f"SL: {order['stop_loss']} | TP: {order['take_profit']}"
+                    )
+                else:
+                    # Order executed without SL/TP (no OCO requested)
+                    self._audit_log("ORDER_EXECUTED", order['symbol'], order['side'], order['quantity'], "SUCCESS")
+                    
+                    await query.edit_message_text(
+                        f"✅ {order['side']} EJECUTADO\n"
+                        f"{order['symbol']} | {order['quantity']}\n"
+                        f"SL: {order['stop_loss']} | TP: {order['take_profit']}"
+                    )
             else:
                 err = result.get('error', 'Error') if result else 'Error'
                 await query.edit_message_text(f"❌ Error: {err}")
@@ -1096,9 +1121,9 @@ class TelegramBot:
     async def mode_cmd(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /mode real and /mode testnet."""
         if not context.args:
-            mode = "TESTNET" if not self.mode_real else "REAL"
+            server_mode = "REAL" if not config.BINANCE_TESTNET else "TESTNET"
             await update.message.reply_text(
-                f"Modo actual: {mode}\n"
+                f"Modo actual: {server_mode}\n"
                 f"Uso: /mode real  (requiere frase de confirmación)\n"
                 f"     /mode testnet"
             )
@@ -1107,7 +1132,11 @@ class TelegramBot:
         arg = context.args[0].lower()
         
         if arg == "testnet":
-            self.mode_real = False
+            # Switch to testnet: update config and recreate API
+            config.BINANCE_TESTNET = True
+            config.settings.binance.testnet = True
+            self.binance_api = BinanceAPI()
+            self.mode_real = False  # Internal mode matches server mode
             await update.message.reply_text("🔵 Modo TESTNET activado. Trading seguro.")
             self._audit_log_event("MODE_CHANGE", "mode=TESTNET")
         
@@ -1127,9 +1156,11 @@ class TelegramBot:
                 self._audit_log_event("MODE_REAL_ATTEMPT_FAILED", "wrong_phrase")
                 return
             
-            self.mode_real = True
-            # Recreate BinanceAPI with real mode
-            self.binance_api = BinanceAPI()  # Will use updated config.BINANCE_TESTNET
+            # Switch to real: update config and recreate API
+            config.BINANCE_TESTNET = False
+            config.settings.binance.testnet = False
+            self.binance_api = BinanceAPI()
+            self.mode_real = True  # Internal mode matches server mode
             await update.message.reply_text(
                 "🔴 MODO REAL ACTIVADO. ¡CUIDADO! Dinero real en juego.\n"
                 "El modo vuelve a TESTNET al reiniciar el bot."

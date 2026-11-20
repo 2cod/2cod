@@ -361,13 +361,23 @@ class BinanceAPI:
             logger.info(f"Order placed: {order}")
             
             # Place OCO for stop loss / take profit on spot market orders (BUY only)
+            oco_result = None
             if market == "spot" and order_type == "MARKET" and (stop_loss or take_profit):
                 if side == "BUY":
-                    self._place_oco_order(symbol, side, adj_qty, stop_loss, take_profit)
+                    oco_result = self._place_oco_order(symbol, side, adj_qty, stop_loss, take_profit)
                 else:
                     # SELL in spot: no OCO (no shorts in spot). Ignore SL/TP.
                     if stop_loss or take_profit:
                         logger.warning(f"Ignoring stop_loss/take_profit for SELL spot order on {symbol}")
+            
+            # Include OCO result in response
+            if oco_result is not None:
+                if isinstance(oco_result, dict) and 'error' in oco_result:
+                    order['oco_error'] = oco_result['error']
+                elif oco_result is False:
+                    order['oco_error'] = 'OCO placement failed'
+                else:
+                    order['oco_placed'] = True
             
             return order
             
@@ -388,8 +398,14 @@ class BinanceAPI:
         quantity: float,
         stop_loss: Optional[float],
         take_profit: Optional[float]
-    ) -> Optional[Dict]:
-        """Place OCO order for stop loss and take profit (spot only, BUY only)."""
+    ) -> Union[Dict, bool]:
+        """Place OCO order for stop loss and take profit (spot only, BUY only).
+        
+        Returns:
+            Dict with order info on success
+            Dict with 'error' key on Binance API error
+            False on unexpected error
+        """
         if side != "BUY":
             raise ValueError("_place_oco_order only supports BUY side (SELL OCO for long protection)")
         
@@ -415,9 +431,15 @@ class BinanceAPI:
             oco_order = self.client.create_oco_order(**params)
             logger.info(f"OCO order placed: {oco_order}")
             return oco_order
+        except BinanceAPIException as e:
+            logger.error(f"Binance API error placing OCO order: {e}")
+            return {"error": str(e)}
+        except BinanceRequestException as e:
+            logger.error(f"Network error placing OCO order: {e}")
+            return {"error": str(e)}
         except Exception as e:
-            logger.error(f"Failed to place OCO order: {e}")
-            return None
+            logger.error(f"Unexpected error placing OCO order: {e}")
+            return False
 
     def cancel_open_entry_orders(self, symbol: Optional[str] = None) -> List[Dict]:
         """Cancel only ENTRY orders (pending limit/stop), NOT protective SL/TP."""
