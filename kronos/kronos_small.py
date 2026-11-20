@@ -3,7 +3,13 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 
-def calculate_rsi(data, period=14):
+# Import config at module level to use config values
+import config
+
+
+def calculate_rsi(data, period=None):
+    if period is None:
+        period = config.RSI_PERIOD
     if "close" not in data.columns:
         # Si falta la columna, devuelve neutro
         return pd.Series([50] * len(data), index=data.index)
@@ -23,7 +29,9 @@ def calculate_rsi(data, period=14):
     return rsi.fillna(50)
 
 
-def calculate_ema(data, period=20):
+def calculate_ema(data, period=None):
+    if period is None:
+        period = config.EMA_FAST  # default to fast EMA
     if "close" not in data.columns:
         return pd.Series([np.nan] * len(data), index=data.index)
 
@@ -45,37 +53,38 @@ def analyze_symbol_multi(df_15m=None, df_1h=None, df_4h=None, symbol=None):
     # --- Indicadores en 15m (si se pasa) ---
     if df_15m is not None and not df_15m.empty:
         df_15m["RSI"] = calculate_rsi(df_15m)
-        df_15m["EMA_50"] = calculate_ema(df_15m, 50)
-        df_15m["EMA_200"] = calculate_ema(df_15m, 200)
+        df_15m["EMA_50"] = calculate_ema(df_15m, config.EMA_FAST)
+        df_15m["EMA_200"] = calculate_ema(df_15m, config.EMA_SLOW)
         last_rsi_15m = df_15m.iloc[-1]["RSI"]
 
     # --- Indicadores en 1h ---
     df_1h["RSI"] = calculate_rsi(df_1h)
-    df_1h["EMA_50"] = calculate_ema(df_1h, 50)
-    df_1h["EMA_200"] = calculate_ema(df_1h, 200)
+    df_1h["EMA_50"] = calculate_ema(df_1h, config.EMA_FAST)
+    df_1h["EMA_200"] = calculate_ema(df_1h, config.EMA_SLOW)
     last_rsi_1h = df_1h.iloc[-1]["RSI"]
     last_price = df_1h.iloc[-1]["close"]
 
     # --- Indicadores en 4h ---
     df_4h["RSI"] = calculate_rsi(df_4h)
-    df_4h["EMA_50"] = calculate_ema(df_4h, 50)
-    df_4h["EMA_200"] = calculate_ema(df_4h, 200)
+    df_4h["EMA_50"] = calculate_ema(df_4h, config.EMA_FAST)
+    df_4h["EMA_200"] = calculate_ema(df_4h, config.EMA_SLOW)
     last_rsi_4h = df_4h.iloc[-1]["RSI"]
 
     # --- Señales básicas ---
     if any(pd.isna(val) for val in [last_rsi_1h, last_rsi_4h, last_price]):
         return f"{symbol}: Error, datos insuficientes", {}
 
-    if last_rsi_1h < 40 and last_rsi_4h < 60:
+    # Use config RSI thresholds instead of hardcoded values
+    if last_rsi_1h < config.RSI_BUY_THRESHOLD_1H and last_rsi_4h < config.RSI_BUY_THRESHOLD_4H:
         signal = "BUY ✅"
-        stop_loss = round(last_price * 0.98, 4)
-        take_profit = round(last_price * 1.04, 4)
+        stop_loss = round(last_price * (1 - config.STOP_LOSS_PCT), 4)
+        take_profit = round(last_price * (1 + config.TAKE_PROFIT_PCT), 4)
         result_text = (
             f"{symbol}: {last_price} USDT | RSI1h {last_rsi_1h:.2f} | "
             f"RSI4h {last_rsi_4h:.2f} | {signal}\n"
             f"Stop Loss: {stop_loss} | Take Profit: {take_profit}"
         )
-    elif last_rsi_1h > 65 and last_rsi_4h > 60:
+    elif last_rsi_1h > config.RSI_SELL_THRESHOLD_1H and last_rsi_4h > config.RSI_SELL_THRESHOLD_4H:
         signal = "SELL ❌"
         result_text = (
             f"{symbol}: {last_price} USDT | RSI1h {last_rsi_1h:.2f} | "
@@ -122,8 +131,8 @@ def plot_candles(df, symbol, signal=None, stop_loss=None, take_profit=None):
         ax.plot([row["timestamp"], row["timestamp"]], [row["open"], row["close"]], linewidth=6, color=color)
 
     # Dibujar EMA50 y EMA200
-    df_plot["EMA50"] = df_plot["close"].rolling(window=50).mean()
-    df_plot["EMA200"] = df_plot["close"].rolling(window=200).mean()
+    df_plot["EMA50"] = df_plot["close"].rolling(window=config.EMA_FAST).mean()
+    df_plot["EMA200"] = df_plot["close"].rolling(window=config.EMA_SLOW).mean()
 
     ax.plot(df_plot["timestamp"], df_plot["EMA50"], label="EMA50", color="orange", linewidth=2)
     ax.plot(df_plot["timestamp"], df_plot["EMA200"], label="EMA200", color="blue", linewidth=2)    

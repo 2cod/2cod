@@ -228,7 +228,6 @@ API_SECRET = settings.binance.api_secret
 TELEGRAM_TOKEN = settings.telegram.bot_token
 TELEGRAM_ADMIN_ID = settings.telegram.admin_id
 
-DEFAULT_CANDLE_LIMIT = settings.binance.default_candle_limit
 SPOT_CANDLE_LIMIT = settings.binance.spot_candle_limit
 FUTURES_CANDLE_LIMIT = settings.binance.futures_candle_limit
 SPOT_MARKETS = settings.binance.spot_markets

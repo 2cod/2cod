@@ -9,6 +9,10 @@ from typing import List, Optional, Dict, Any, Callable, Tuple
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    from backports.zoneinfo import ZoneInfo
 
 # telegram bot library
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -39,6 +43,36 @@ SIGNAL_HOLD = "⚠️ Observación"
 
 # Order confirmation timeout (seconds)
 CONFIRMATION_TIMEOUT = 60
+
+# Timezone helper
+def get_configured_timezone():
+    """Get timezone from config, fallback to UTC-7 (America/Tijuana)."""
+    try:
+        return ZoneInfo(config.DAILY_LOSS_TIMEZONE)
+    except Exception:
+        return timezone(timedelta(hours=-7))  # America/Tijuana = UTC-7
+
+
+async def send_message(update: Update, text: str, parse_mode: Optional[str] = None) -> None:
+    """Send message with configured max length and parse mode."""
+    if parse_mode is None:
+        parse_mode = config.TELEGRAM_PARSE_MODE
+    max_len = config.TELEGRAM_MAX_MESSAGE_LEN
+    # Split message if too long
+    if len(text) > max_len:
+        # Split into chunks
+        for i in range(0, len(text), max_len):
+            chunk = text[i:i+max_len]
+            if update.message:
+                await update.message.reply_text(chunk, parse_mode=parse_mode)
+            elif update.callback_query:
+                await update.callback_query.edit_message_text(chunk, parse_mode=parse_mode)
+    else:
+        if update.message:
+            await update.message.reply_text(text, parse_mode=parse_mode)
+        elif update.callback_query:
+            await update.callback_query.edit_message_text(text, parse_mode=parse_mode)
+
 
 # Global state for pending orders (in-memory, also persisted)
 pending_orders: Dict[str, Dict] = {}
@@ -325,14 +359,14 @@ class TelegramBot:
             
             response += f"\n💰 Valor total cuenta: ~{total_usdt:.2f} USDT"
             
-            await update.message.reply_text(response)
+            await send_message(update, response)
         except BinanceDataError as e:
-            await update.message.reply_text(
+            await send_message(update, 
                 f"⚠️ No se pudo consultar Binance ({e.error_type} código {e.code}). "
                 f"Esto NO significa saldo 0."
             )
         except Exception as e:
-            await update.message.reply_text(f"Error al obtener balances: {e}")
+            await send_message(update, f"Error al obtener balances: {e}")
         
         self._audit_log_event("BALANCE_CHECK", f"user={update.effective_user.id}")
 
@@ -367,9 +401,23 @@ class TelegramBot:
         market_data_spot = []
         market_data_futures = []
         
+        # Helper to check if symbol exists on the exchange
+        async def check_symbol_available(symbol: str, market: str) -> bool:
+            try:
+                info = await asyncio.to_thread(
+                    self.binance_api.client.get_symbol_info, symbol
+                )
+                return info is not None and info.get('status') == 'TRADING'
+            except Exception:
+                return False
+        
         # Spot analysis
         msg += "--- Criptomonedas (Spot) ---\n"
         for symbol in set(symbols_spot):
+            if not await check_symbol_available(symbol, "spot"):
+                msg += f"{symbol}: ❌ No disponible en testnet\n"
+                continue
+                
             try:
                 df_1h = await asyncio.to_thread(
                     self.binance_api.get_historical_data,
@@ -400,6 +448,10 @@ class TelegramBot:
         # Futures (read-only)
         msg += "\n--- Acciones Tokenizadas (Futures - Solo lectura) ---\n"
         for symbol in set(config.FUTURES_MARKETS):
+            if not await check_symbol_available(symbol, "futures"):
+                msg += f"{symbol}: ❌ No disponible en testnet\n"
+                continue
+            
             try:
                 df_15m = await asyncio.to_thread(
                     self.binance_api.get_historical_data,
@@ -436,7 +488,7 @@ class TelegramBot:
         else:
             msg += "\n⚠️ Sin señales BUY actuales."
         
-        await update.message.reply_text(msg)
+        await send_message(update, msg)
         
         self._audit_log_event("MARKET_CHECK", f"user={update.effective_user.id}")
 
@@ -1048,7 +1100,7 @@ class TelegramBot:
     async def _reset_daily_counters(self) -> None:
         """Reset daily counters if new day (using configured timezone)."""
         try:
-            tz = timezone(timedelta(hours=-7))  # America/Tijuana = UTC-7
+            tz = get_configured_timezone()
             today = datetime.now(tz).date()
             
             if self.orders_date != today.isoformat():
@@ -1062,7 +1114,7 @@ class TelegramBot:
     async def _update_daily_loss(self) -> None:
         """Calculate daily loss percentage with deposit/withdrawal adjustment."""
         try:
-            tz = timezone(timedelta(hours=-7))  # America/Tijuana
+            tz = get_configured_timezone()
             today = datetime.now(tz).date()
             today_str = today.isoformat()
             
@@ -1076,7 +1128,6 @@ class TelegramBot:
             current_value = await asyncio.to_thread(self.binance_api.get_total_account_value_usdt)
             
             # Get deposits/withdrawals for today
-            tz = timezone(timedelta(hours=-7))
             start_of_day = int(datetime.combine(today, datetime.min.time(), tzinfo=tz).timestamp() * 1000)
             end_of_day = int(datetime.combine(today, datetime.max.time(), tzinfo=tz).timestamp() * 1000)
             
