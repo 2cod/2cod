@@ -1682,6 +1682,74 @@ async def test_get_open_positions_raises_binancedataerror():
             return False
 
 
+async def test_get_open_positions_raises_on_missing_price():
+    """Test: get_open_positions raises BinanceDataError when price is missing for held asset."""
+    print("\n[TEST] get_open_positions raises BinanceDataError on missing price...")
+    
+    from binance_api import BinanceAPI, BinanceDataError
+    from unittest.mock import MagicMock
+    
+    with patch('binance_api.Client'):
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        # Balance has an asset (e.g., ETH)
+        api.client.get_account.return_value = {
+            'balances': [
+                {'asset': 'USDT', 'free': '10000.0', 'locked': '0.0'},
+                {'asset': 'ETH', 'free': '1.0', 'locked': '0.0'},
+            ]
+        }
+        # get_symbol_ticker returns None for ETHUSDT
+        api.client.get_symbol_ticker.return_value = None
+        
+        try:
+            result = api.get_open_positions()
+            print(f"  [FAIL] Expected BinanceDataError, got result: {result}")
+            return False
+        except BinanceDataError as e:
+            assert e.error_type == "NoPriceData"
+            assert "ETH" in str(e) or "eth" in str(e).lower()
+            print(f"  [OK] BinanceDataError raised for missing price: {e}")
+            return True
+        except Exception as e:
+            print(f"  [FAIL] Unexpected exception: {type(e).__name__}: {e}")
+            return False
+
+
+async def test_get_total_account_value_usdt_raises_on_missing_price():
+    """Test: get_total_account_value_usdt raises BinanceDataError when price is missing for held asset."""
+    print("\n[TEST] get_total_account_value_usdt raises BinanceDataError on missing price...")
+    
+    from binance_api import BinanceAPI, BinanceDataError
+    from unittest.mock import MagicMock
+    
+    with patch('binance_api.Client'):
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        # Balance has an asset (e.g., ETH)
+        api.client.get_account.return_value = {
+            'balances': [
+                {'asset': 'USDT', 'free': '10000.0', 'locked': '0.0'},
+                {'asset': 'ETH', 'free': '1.0', 'locked': '0.0'},
+            ]
+        }
+        # get_symbol_ticker returns None for ETHUSDT
+        api.client.get_symbol_ticker.return_value = None
+        
+        try:
+            result = api.get_total_account_value_usdt()
+            print(f"  [FAIL] Expected BinanceDataError, got result: {result}")
+            return False
+        except BinanceDataError as e:
+            assert e.error_type == "NoPriceData"
+            assert "ETH" in str(e) or "eth" in str(e).lower()
+            print(f"  [OK] BinanceDataError raised for missing price: {e}")
+            return True
+        except Exception as e:
+            print(f"  [FAIL] Unexpected exception: {type(e).__name__}: {e}")
+            return False
+
+
 async def test_position_query_fails_total_value_works_order_rejected():
     """Test 6: Position query fails but total value works -> order rejected."""
     print("\n[TEST 6] Position query fails, total value works -> order rejected...")
@@ -1778,6 +1846,8 @@ async def run_all_tests():
         ("TEST Status CMD - REAL server", test_status_cmd_shows_server_real),
         ("TEST Startup Log - Server", test_startup_logs_server),
         ("TEST 5 - get_open_positions raises BinanceDataError", test_get_open_positions_raises_binancedataerror),
+        ("TEST - get_open_positions raises on missing price", test_get_open_positions_raises_on_missing_price),
+        ("TEST - get_total_account_value_usdt raises on missing price", test_get_total_account_value_usdt_raises_on_missing_price),
         ("TEST 6 - Position query fails -> order rejected", test_position_query_fails_total_value_works_order_rejected),
         ("TEST 7 - /balance shows warning", test_balance_command_shows_warning_not_empty),
     ]

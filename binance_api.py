@@ -253,7 +253,8 @@ class BinanceAPI:
         Includes both free and locked balances.
         
         Raises:
-            BinanceDataError: If get_all_balances fails with Binance API error.
+            BinanceDataError: If get_all_balances fails with Binance API error,
+                             or if price cannot be obtained for a held asset.
         """
         total_usdt = Decimal('0')
         balances = self.get_all_balances()  # Let BinanceDataError propagate
@@ -269,7 +270,8 @@ class BinanceAPI:
                     price = Decimal(str(ticker['price']))
                     total_usdt += amount * price
                 else:
-                    logger.debug(f"No USDT pair for {asset}, skipping in total value")
+                    logger.error(f"No USDT pair for {asset}, cannot calculate total account value")
+                    raise BinanceDataError("NoPriceData", -1, f"No USDT pair for asset {asset}")
         
         return total_usdt
 
@@ -611,7 +613,8 @@ class BinanceAPI:
             Dict of asset -> {amount, usdt_value, price}
             
         Raises:
-            BinanceDataError: If get_all_balances fails with Binance API error.
+            BinanceDataError: If get_all_balances fails with Binance API error,
+                             or if price cannot be obtained for a held asset.
         """
         if min_value_usdt is None:
             min_value_usdt = config.MIN_POSITION_VALUE_USDT
@@ -627,8 +630,8 @@ class BinanceAPI:
             symbol = f"{asset}USDT"
             ticker = self.get_symbol_ticker(symbol)
             if not ticker or 'price' not in ticker:
-                logger.debug(f"No USDT pair for {asset}, skipping position check")
-                continue
+                logger.error(f"No USDT pair for {asset}, cannot value position")
+                raise BinanceDataError("NoPriceData", -1, f"No USDT pair for asset {asset}")
             
             price = Decimal(str(ticker['price']))
             usdt_value = total_amount * price
