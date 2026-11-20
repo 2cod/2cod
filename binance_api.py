@@ -547,6 +547,9 @@ class BinanceAPI:
             
         Returns:
             List of deposit/withdrawal records with amount, asset, status, timestamp
+            
+        Raises:
+            BinanceDataError: If deposit/withdraw history cannot be fetched.
         """
         try:
             deposits = []
@@ -554,48 +557,48 @@ class BinanceAPI:
             
             # Get deposits
             if type_filter is None or type_filter == 'deposit':
-                try:
-                    deposit_history = self.client.get_deposit_history(
-                        coin=asset,
-                        startTime=start_time,
-                        endTime=end_time
-                    )
-                    for d in deposit_history:
-                        d['type'] = 'deposit'
-                        d['asset'] = d.get('coin', '')
-                        d['amount'] = Decimal(str(d.get('amount', 0)))
-                        d['status'] = d.get('status', '')
-                        d['timestamp'] = d.get('insertTime', 0)
-                    deposits = deposit_history
-                except Exception as e:
-                    logger.warning(f"Could not fetch deposit history: {e}")
+                deposit_history = self.client.get_deposit_history(
+                    coin=asset,
+                    startTime=start_time,
+                    endTime=end_time
+                )
+                for d in deposit_history:
+                    d['type'] = 'deposit'
+                    d['asset'] = d.get('coin', '')
+                    d['amount'] = Decimal(str(d.get('amount', 0)))
+                    d['status'] = d.get('status', '')
+                    d['timestamp'] = d.get('insertTime', 0)
+                deposits = deposit_history
             
             # Get withdrawals
             if type_filter is None or type_filter == 'withdraw':
-                try:
-                    withdraw_history = self.client.get_withdraw_history(
-                        coin=asset,
-                        startTime=start_time,
-                        endTime=end_time
-                    )
-                    for w in withdraw_history:
-                        w['type'] = 'withdraw'
-                        w['asset'] = w.get('coin', '')
-                        w['amount'] = Decimal(str(w.get('amount', 0)))
-                        w['status'] = w.get('status', '')
-                        w['timestamp'] = w.get('applyTime', 0)
-                    withdraws = withdraw_history
-                except Exception as e:
-                    logger.warning(f"Could not fetch withdraw history: {e}")
+                withdraw_history = self.client.get_withdraw_history(
+                    coin=asset,
+                    startTime=start_time,
+                    endTime=end_time
+                )
+                for w in withdraw_history:
+                    w['type'] = 'withdraw'
+                    w['asset'] = w.get('coin', '')
+                    w['amount'] = Decimal(str(w.get('amount', 0)))
+                    w['status'] = w.get('status', '')
+                    w['timestamp'] = w.get('applyTime', 0)
+                withdraws = withdraw_history
             
             all_records = deposits + withdraws
             # Sort by timestamp
             all_records.sort(key=lambda x: x.get('timestamp', 0))
             return all_records
             
+        except BinanceAPIException as e:
+            logger.error(f"Binance API error fetching deposit/withdraw history: {e}")
+            raise BinanceDataError("BinanceAPIException", e.code, str(e))
+        except BinanceRequestException as e:
+            logger.error(f"Network error fetching deposit/withdraw history: {e}")
+            raise BinanceDataError("BinanceRequestException", -1, str(e))
         except Exception as e:
-            logger.error(f"Error fetching deposit/withdraw history: {e}")
-            return []
+            logger.error(f"Unexpected error fetching deposit/withdraw history: {e}")
+            raise BinanceDataError("Exception", -1, str(e))
 
     def get_open_positions(self, min_value_usdt: Optional[float] = None) -> Dict[str, Dict]:
         """

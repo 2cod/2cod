@@ -1750,6 +1750,62 @@ async def test_get_total_account_value_usdt_raises_on_missing_price():
             return False
 
 
+async def test_get_deposit_withdraw_history_raises_binancedataerror():
+    """Test: get_deposit_withdraw_history raises BinanceDataError on API failure."""
+    print("\n[TEST] get_deposit_withdraw_history raises BinanceDataError on failure...")
+    
+    from binance_api import BinanceAPI, BinanceDataError
+    from unittest.mock import MagicMock
+    
+    with patch('binance_api.Client'):
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        # Make get_deposit_history raise an exception
+        api.client.get_deposit_history.side_effect = Exception("Binance API error: -2015 Invalid API-key")
+        
+        try:
+            result = api.get_deposit_withdraw_history()
+            print(f"  [FAIL] Expected BinanceDataError, got result: {result}")
+            return False
+        except BinanceDataError as e:
+            assert e.error_type == "Exception" or e.error_type == "BinanceAPIException"
+            print(f"  [OK] BinanceDataError raised: {e}")
+            return True
+        except Exception as e:
+            print(f"  [FAIL] Unexpected exception: {type(e).__name__}: {e}")
+            return False
+
+
+async def test_daily_loss_fail_closed_on_withdraw_history_error():
+    """Test: _check_risk_limits rejects order when deposit/withdraw history fails (fail-closed)."""
+    print("\n[TEST] Daily loss fail-closed on withdraw history error...")
+    
+    bot, mock_binance = create_mocked_bot(trading_enabled=True)
+    
+    # Make get_deposit_withdraw_history raise BinanceDataError
+    from binance_api import BinanceDataError
+    mock_binance.get_deposit_withdraw_history.side_effect = BinanceDataError("BinanceAPIException", -2015, "Invalid API-key")
+    
+    # Mock get_all_balances and get_symbol_ticker for total value calculation
+    mock_binance.get_all_balances.return_value = {"USDT": Decimal('10000.0'), "BTC": Decimal('0.1')}
+    mock_binance.get_symbol_ticker.return_value = {"price": "50000.0"}
+    mock_binance.get_current_price.return_value = 50000.0
+    
+    # Mock get_open_positions to return empty (no positions)
+    mock_binance.get_open_positions.return_value = {}
+    
+    # Try to check risk limits - should fail due to BinanceDataError from get_deposit_withdraw_history
+    result = await bot._check_risk_limits('BUY', 'BTCUSDT', 0.001)
+    
+    assert result[0] == False, f"Expected order to be rejected (fail-closed), got: {result}"
+    # The error should propagate through _update_daily_loss -> BinanceDataError -> fail-closed
+    # Check that it's a daily loss error message or the generic BinanceDataError message
+    error_msg = result[1]
+    assert "No se pudo consultar" in error_msg or "pérdida diaria" in error_msg.lower() or "BinanceDataError" in error_msg or "BinanceAPIException" in error_msg
+    print(f"  [OK] Order rejected with fail-closed message: {error_msg}")
+    return True
+
+
 async def test_position_query_fails_total_value_works_order_rejected():
     """Test 6: Position query fails but total value works -> order rejected."""
     print("\n[TEST 6] Position query fails, total value works -> order rejected...")
@@ -1848,6 +1904,8 @@ async def run_all_tests():
         ("TEST 5 - get_open_positions raises BinanceDataError", test_get_open_positions_raises_binancedataerror),
         ("TEST - get_open_positions raises on missing price", test_get_open_positions_raises_on_missing_price),
         ("TEST - get_total_account_value_usdt raises on missing price", test_get_total_account_value_usdt_raises_on_missing_price),
+        ("TEST - get_deposit_withdraw_history raises BinanceDataError", test_get_deposit_withdraw_history_raises_binancedataerror),
+        ("TEST - Daily loss fail-closed on withdraw history error", test_daily_loss_fail_closed_on_withdraw_history_error),
         ("TEST 6 - Position query fails -> order rejected", test_position_query_fails_total_value_works_order_rejected),
         ("TEST 7 - /balance shows warning", test_balance_command_shows_warning_not_empty),
     ]
