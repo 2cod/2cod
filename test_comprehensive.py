@@ -1314,6 +1314,15 @@ async def test_buy_spot_creates_oco():
         assert oco_args[1]['stopPrice'] == '49000.000000', f"Expected stopPrice=49000, got {oco_args[1]['stopPrice']}"
         assert oco_args[1]['price'] == '51000.000000', f"Expected price=51000, got {oco_args[1]['price']}"
         
+        # Verify stopLimitPrice is different from stopPrice (with offset)
+        stop_price = float(oco_args[1]['stopPrice'])
+        stop_limit_price = float(oco_args[1]['stopLimitPrice'])
+        assert stop_limit_price != stop_price, f"stopLimitPrice ({stop_limit_price}) should differ from stopPrice ({stop_price})"
+        # With default 0.5% offset: stop_limit = stop * (1 - 0.005) = stop * 0.995
+        expected_stop_limit = round(stop_price * (1 - config.STOP_LIMIT_OFFSET_PCT), 6)
+        assert abs(stop_limit_price - expected_stop_limit) < 0.01, \
+            f"Expected stopLimitPrice ~{expected_stop_limit}, got {stop_limit_price}"
+        
         # Verify result is the order from create_order with OCO info
         assert result['orderId'] == 12345, f"Expected orderId=12345, got {result.get('orderId')}"
         assert result['status'] == 'FILLED', f"Expected status=FILLED, got {result.get('status')}"
@@ -1321,6 +1330,7 @@ async def test_buy_spot_creates_oco():
         
         print(f"  [OK] BUY: create_order called once with side=BUY, create_oco_order called once with side=SELL")
         print(f"  [OK] OCO params: stopPrice=49000, price=51000, side=SELL")
+        print(f"  [OK] stopLimitPrice ({stop_limit_price}) != stopPrice ({stop_price}) with {config.STOP_LIMIT_OFFSET_PCT*100}% offset")
         print(f"  [OK] Result includes oco_placed=True")
         return True
 
@@ -1346,6 +1356,29 @@ async def test_place_oco_order_raises_for_sell():
             return True
         except Exception as e:
             print(f"  [FAIL] Unexpected exception: {e}")
+            return False
+
+
+async def test_place_oco_order_rejects_tp_without_sl():
+    """Test _place_oco_order rejects take_profit without stop_loss."""
+    print("\n[TEST _place_oco_order TP without SL] Should reject OCO with only take_profit...")
+    
+    from binance_api import BinanceAPI
+    
+    # Create a real BinanceAPI instance with mocked client
+    with patch('binance_api.Client'):
+        api = BinanceAPI.__new__(BinanceAPI)
+        api.client = MagicMock()
+        
+        # Call with take_profit but no stop_loss
+        result = api._place_oco_order("BTCUSDT", "BUY", 0.001, None, 51000.0)
+        
+        if isinstance(result, dict) and 'error' in result:
+            assert "stop_loss" in result['error'].lower() or "requires both" in result['error'].lower()
+            print(f"  [OK] OCO rejected with error: {result['error']}")
+            return True
+        else:
+            print(f"  [FAIL] Expected error dict, got: {result}")
             return False
 
 
@@ -1722,6 +1755,7 @@ async def run_all_tests():
         ("TEST Double-Click Confirm", test_double_click_confirm),
         ("TEST SELL Spot No OCO", test_sell_spot_no_oco),
         ("TEST _place_oco_order SELL Raises", test_place_oco_order_raises_for_sell),
+        ("TEST _place_oco_order TP without SL", test_place_oco_order_rejects_tp_without_sl),
         ("TEST BUY Spot Creates OCO", test_buy_spot_creates_oco),
         ("TEST Callback SL/TP on SELL", test_callback_sl_tp_on_sell),
         ("TEST SELL Execute None SL/TP", test_sell_execute_none_sl_tp),

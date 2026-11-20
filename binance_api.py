@@ -409,6 +409,11 @@ class BinanceAPI:
         if side != "BUY":
             raise ValueError("_place_oco_order only supports BUY side (SELL OCO for long protection)")
         
+        # Require both stop_loss and take_profit for OCO
+        if take_profit and not stop_loss:
+            logger.error("OCO rejected: take_profit provided without stop_loss. OCO requires both.")
+            return {"error": "OCO requires both stop_loss and take_profit"}
+        
         try:
             # For BUY orders: stop_loss is SELL stop, take_profit is SELL limit
             oco_side = "SELL"
@@ -421,12 +426,16 @@ class BinanceAPI:
             
             if stop_loss:
                 params['stopPrice'] = f"{stop_loss:f}"
+                
+                # Calculate stopLimitPrice with offset (slightly below stopPrice for SELL stop)
+                # This ensures the limit order has a chance to fill after trigger
+                offset_pct = config.STOP_LIMIT_OFFSET_PCT
+                stop_limit_price = stop_loss * (1 - offset_pct)
+                params['stopLimitPrice'] = f"{stop_limit_price:f}"
+                params['stopLimitTimeInForce'] = 'GTC'
             
             if take_profit:
                 params['price'] = f"{take_profit:f}"
-                if stop_loss:
-                    params['stopLimitPrice'] = f"{stop_loss:f}"
-                    params['stopLimitTimeInForce'] = 'GTC'
             
             oco_order = self.client.create_oco_order(**params)
             logger.info(f"OCO order placed: {oco_order}")
