@@ -12,7 +12,7 @@ from pathlib import Path
 try:
     from zoneinfo import ZoneInfo
 except ImportError:
-    from backports.zoneinfo import ZoneInfo
+    from backports.zoneinfo import ZoneInfo # type: ignore
 
 # telegram bot library
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -115,7 +115,6 @@ class TelegramBot:
         if config.TELEGRAM_ADMIN_ID <= 0:
             raise ValueError("Telegram admin ID (TELEGRAM_ADMIN_ID) must be set in config for security.")
         
-        self.binance_api = BinanceAPI()
         self.admin_id = config.TELEGRAM_ADMIN_ID
         self.trading_enabled = trading_enabled  # Must be False at startup
         self.mode_real = False  # Testnet by default, requires /mode real each session
@@ -342,7 +341,20 @@ class TelegramBot:
     async def balance(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             spot_balances = await asyncio.to_thread(self.binance_api.get_all_balances)
-            futures_balances = await asyncio.to_thread(self.binance_api.get_futures_balances)
+            
+            # Skip futures in testnet (not supported by testnet API keys)
+            if config.BINANCE_TESTNET:
+                futures_balances = {}
+                futures_note = "\n(Futures no disponible en testnet)"
+            else:
+                try:
+                    futures_balances = await asyncio.to_thread(self.binance_api.get_futures_balances)
+                    futures_note = ""
+                except Exception as e:
+                    logger.warning(f"Could not fetch futures balances: {e}")
+                    futures_balances = {}
+                    futures_note = "\n(Futures: error al consultar)"
+            
             total_usdt = await asyncio.to_thread(self.binance_api.get_total_account_value_usdt)
             
             response = f"--- Spot ---\n"
@@ -351,7 +363,7 @@ class TelegramBot:
             if not spot_balances:
                 response += "Sin balances Spot.\n"
             
-            response += f"\n--- Futures ---\n"
+            response += f"\n--- Futures ---{futures_note}\n"
             for asset, amount in futures_balances.items():
                 response += f"{asset}: {amount}\n"
             if not futures_balances:
@@ -507,12 +519,12 @@ class TelegramBot:
     async def _start_order_flow(self, update: Update, context: ContextTypes.DEFAULT_TYPE, side: str) -> None:
         """Start the order confirmation flow."""
         if not self.trading_enabled:
-            await update.message.reply_text("🛑 Trading desactivado. Envía /reanudar para activar.")
+            await self._send_message(update, "🛑 Trading desactivado. Envía /reanudar para activar.")
             self._audit_log_event("ORDER_ATTEMPT_BLOCKED", f"side={side} trading_disabled")
             return
         
         if not context.args or len(context.args) < 2:
-            await update.message.reply_text(
+            await self._send_message(update, 
                 f"Uso: /{('buy' if side == 'BUY' else 'sell').lower()} <SYMBOL> <CANTIDAD>\n"
                 f"Ejemplo: /{'buy' if side == 'BUY' else 'sell'} BTCUSDT 0.001"
             )
@@ -527,14 +539,14 @@ class TelegramBot:
             if quantity <= 0:
                 raise ValueError
         except ValueError:
-            await update.message.reply_text("Cantidad inválida. Debe ser un número positivo.")
+            await self._send_message(update, "Cantidad inválida. Debe ser un número positivo.")
             return
         
         # Check cooldown (from stop loss fills)
         if symbol in self.cooldowns:
             if time.time() < self.cooldowns[symbol]:
                 remaining = int(self.cooldowns[symbol] - time.time())
-                await update.message.reply_text(
+                await self._send_message(update, 
                     f"⏳ {symbol} en enfriamiento por stop loss. Intenta en {remaining}s."
                 )
                 self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "cooldown_active")
@@ -545,14 +557,14 @@ class TelegramBot:
         # Check risk limits BEFORE confirmation
         risk_check = await self._check_risk_limits(side, symbol, quantity)
         if not risk_check[0]:
-            await update.message.reply_text(f"🚫 Límite de riesgo: {risk_check[1]}")
+            await self._send_message(update, f"🚫 Límite de riesgo: {risk_check[1]}")
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", risk_check[1])
             return
         
         # Get current price for estimation
         current_price = await asyncio.to_thread(self.binance_api.get_current_price, symbol)
         if not current_price:
-            await update.message.reply_text(f"No se pudo obtener precio para {symbol}")
+            await self._send_message(update, f"No se pudo obtener precio para {symbol}")
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "no_price")
             return
         
@@ -570,7 +582,7 @@ class TelegramBot:
                 logger.warning(f"SELL order for {symbol} with {len(oco_orders)} open OCO order(s)")
                 self._audit_log_event("OCO_DETECTED_ON_SELL", f"symbol={symbol} oco_count={len(oco_orders)}")
             else:
-                oco_info = {'has_oco': False}
+                oco_info = {'has_oco': False} # <-- Asegúrate de que esta línea exista y tenga 4 espacios de indentación desde el 'else:'
         else:
             oco_info = {'has_oco': False}
         
@@ -600,14 +612,13 @@ class TelegramBot:
             'expires_at': time.time() + CONFIRMATION_TIMEOUT,
             'message_id': None,
             'chat_id': update.effective_chat.id,
-            'oco_info': oco_info
+            'oco_info': oco_info # <-- Asegúrate de que esta línea esté aquí con la indentación correcta
         }
         
         # Send confirmation with inline buttons
         await self._send_confirmation(update, order_id)
         
         self._audit_log_event("ORDER_INITIATED", f"side={side} symbol={symbol} qty={quantity} user={update.effective_user.id}")
-    
     async def _send_confirmation(self, update: Update, order_id: str) -> None:
         """Send confirmation message with inline buttons for SL/TP editing (BUY only)."""
         order = pending_orders.get(order_id)
@@ -764,8 +775,8 @@ class TelegramBot:
             return
         
         # For SL/TP adjustments, we need to GET the order (not pop) since it's not terminal
-        # For confirm/cancel/expire, we POP to prevent race conditions
-        is_terminal = action in ("confirm", "cancel")
+        # For confirm/cancel/cancel_oco_first/expire, we POP to prevent race conditions
+        is_terminal = action in ("confirm", "cancel", "cancel_oco_first")
         
         if is_terminal:
             # Use pop() to prevent race conditions (double-click protection)
@@ -1290,16 +1301,6 @@ class TelegramBot:
             await update.message.reply_text(f"📊 Backtest:\n{result.stdout}")
         else:
             await update.message.reply_text(f"⚠️ Sin salida:\n{result.stderr}")
-
-    # ==================== LEGACY / BLOCKED ====================
-    
-    async def buy_asset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Legacy /buy - redirect to new flow."""
-        await update.message.reply_text("Usa /buy <SYMBOL> <CANTIDAD> para el nuevo flujo con confirmación.")
-
-    async def sell_asset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Legacy /sell - redirect to new flow."""
-        await update.message.reply_text("Usa /sell <SYMBOL> <CANTIDAD> para el nuevo flujo con confirmación.")
 
     # /invest removed (alias of /buy)
     # /withdraw removed
