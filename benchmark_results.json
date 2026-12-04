@@ -1,0 +1,86 @@
+{
+  "timestamp": "2026-12-03T14:17:35.257910",
+  "system": {
+    "total_ram_gb": 15.74,
+    "available_ram_gb": 5.15,
+    "used_ram_gb": 10.6
+  },
+  "context_scaling": {
+    "1000": {
+      "target_tokens": 1000,
+      "actual_tokens": 1930,
+      "json_size_kb": 7.54,
+      "ram_before_mb": 18.11,
+      "ram_after_mb": 18.11,
+      "ram_delta_mb": 0.05,
+      "object_size_mb": 0.019
+    },
+    "2000": {
+      "target_tokens": 2000,
+      "actual_tokens": 3616,
+      "json_size_kb": 14.12,
+      "ram_before_mb": 18.16,
+      "ram_after_mb": 18.16,
+      "ram_delta_mb": 0.05,
+      "object_size_mb": 0.033
+    },
+    "5000": {
+      "target_tokens": 5000,
+      "actual_tokens": 8676,
+      "json_size_kb": 33.89,
+      "ram_before_mb": 18.26,
+      "ram_after_mb": 18.24,
+      "ram_delta_mb": 0.08,
+      "object_size_mb": 0.077
+    },
+    "10000": {
+      "target_tokens": 10000,
+      "actual_tokens": 17104,
+      "json_size_kb": 66.82,
+      "ram_before_mb": 18.52,
+      "ram_after_mb": 18.52,
+      "ram_delta_mb": 0.26,
+      "object_size_mb": 0.15
+    },
+    "20000": {
+      "target_tokens": 20000,
+      "actual_tokens": 33929,
+      "json_size_kb": 132.54,
+      "ram_before_mb": 18.82,
+      "ram_after_mb": 18.82,
+      "ram_delta_mb": 0.29,
+      "object_size_mb": 0.296
+    },
+    "50000": {
+      "target_tokens": 50000,
+      "actual_tokens": 84483,
+      "json_size_kb": 330.01,
+      "ram_before_mb": 20.27,
+      "ram_after_mb": 19.57,
+      "ram_delta_mb": 1.06,
+      "object_size_mb": 0.733
+    }
+  },
+  "multi_agent_test": {
+    "base_rss_mb": 19.25,
+    "rss_after_1": 19.29,
+    "rss_after_2": 19.29,
+    "rss_after_3": 19.31,
+    "rss_increment_1": 0.04,
+    "rss_increment_2": 0.0,
+    "rss_increment_3": 0.02,
+    "total_rss_added": 0.06,
+    "per_agent_rss_mb": 0.02,
+    "per_agent_object_mb": 0.077
+  },
+  "capacity_estimate": {
+    "per_agent_rss_mb": 0.02,
+    "per_agent_object_mb": 0.077,
+    "conservative_per_agent_mb": 4.0,
+    "safety_margin_gb": 1.0,
+    "available_for_agents_mb": 4245.0,
+    "recommended_max_agents": 8490,
+    "conservative_max_agents": 1061,
+    "architecture_recommendation": "full_concurrent"
+  }
+}

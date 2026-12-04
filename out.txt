@@ -1,0 +1,15 @@
+771:             order_id = parts[2]
+772:             extra = direction  # Store direction in extra for SL/TP handling
+773:         else:
+774:             await query.answer("❌ Acción desconocida", show_alert=True)
+775:             return
+776:         
+777:         # For SL/TP adjustments, we need to GET the order (not pop) since it's not terminal
+778:         # For confirm/cancel/expire, we POP to prevent race conditions
+779:         is_terminal = action in ("confirm", "cancel")
+780:         
+781:         if is_terminal:
+782:             # Use pop() to prevent race conditions (double-click protection)
+783:             # DO NOT answer here - each exit path will answer once
+784:             order = pending_orders.pop(order_id, None)
+785:         else:

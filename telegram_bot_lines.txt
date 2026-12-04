@@ -1,0 +1,132 @@
+341: 
+342:     @admin_only
+343:     async def balance(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+344:         try:
+345:             spot_balances = await asyncio.to_thread(self.binance_api.get_all_balances)
+346:             
+347:             # Skip futures in testnet (not supported by testnet API keys)
+348:             if config.BINANCE_TESTNET:
+349:                 futures_balances = {}
+350:                 futures_note = "\n(Futures no disponible en testnet)"
+351:             else:
+352:                 try:
+353:                     futures_balances = await asyncio.to_thread(self.binance_api.get_futures_balances)
+354:                     futures_note = ""
+355:                 except Exception as e:
+356:                     logger.warning(f"Could not fetch futures balances: {e}")
+357:                     futures_balances = {}
+358:                     futures_note = "\n(Futures: error al consultar)"
+359:             
+360:             total_usdt = await asyncio.to_thread(self.binance_api.get_total_account_value_usdt)
+361:             
+362:             response = f"--- Spot ---\n"
+363:             for asset, amount in spot_balances.items():
+364:                 response += f"{asset}: {amount}\n"
+365:             if not spot_balances:
+366:                 response += "Sin balances Spot.\n"
+367:             
+368:             response += f"\n--- Futures ---{futures_note}\n"
+369:             for asset, amount in futures_balances.items():
+370:                 response += f"{asset}: {amount}\n"
+371:             if not futures_balances:
+372:                 response += "Sin balances Futures.\n"
+373:             
+374:             response += f"\n💰 Valor total cuenta: ~{total_usdt:.2f} USDT"
+375:             
+376:             await send_message(update, response)
+377:         except BinanceDataError as e:
+378:             await send_message(update, 
+379:                 f"⚠️ No se pudo consultar Binance ({e.error_type} código {e.code}). "
+380:                 f"Esto NO significa saldo 0."
+381:             )
+382:         except Exception as e:
+383:             await send_message(update, f"Error al obtener balances: {e}")
+384:         
+385:         self._audit_log_event("BALANCE_CHECK", f"user={update.effective_user.id}")
+386: 
+387:     @admin_only
+388:     async def stocks(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+389:         symbols = config.FUTURES_MARKETS
+390:         message = "📊 Acciones Tokenizadas (Futures - Solo lectura):\n"
+391:         
+392:         for symbol in symbols:
+393:             try:
+394:                 ticker = await asyncio.to_thread(self.binance_api.get_symbol_ticker, symbol)
+395:                 if not ticker or "price" not in ticker:
+396:                     message += f"{symbol}: ❌ No disponible\n"
+397:                 else:
+398:                     message += f"{symbol}: {ticker['price']} USDT\n"
+399:             except Exception:
+400:                 message += f"{symbol}: ❌ No disponible\n"
+401:         
+402:         message += "\n⚠️ Los futures son SOLO LECTURA. No se pueden operar."
+403:         await update.message.reply_text(message)
+404:         
+405:         self._audit_log_event("STOCKS_CHECK", f"user={update.effective_user.id}")
+406: 
+407:     @admin_only
+408:     async def market(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+409:         """Multi-timeframe technical analysis (read-only)."""
+410:         symbols_spot = config.SPOT_MARKETS
+411:         symbols_futures = config.FUTURES_MARKETS
+412:         
+413:         msg = "📊 Reporte técnico multi-timeframe:\n\n"
+414:         buy_candidates = []
+415:         market_data_spot = []
+416:         market_data_futures = []
+417:         
+418:         # Helper to check if symbol exists on the exchange
+419:         async def check_symbol_available(symbol: str, market: str) -> bool:
+420:             try:
+421:                 info = await asyncio.to_thread(
+422:                     self.binance_api.client.get_symbol_info, symbol
+423:                 )
+424:                 return info is not None and info.get('status') == 'TRADING'
+425:             except Exception:
+426:                 return False
+427:         
+428:         # Spot analysis
+429:         msg += "--- Criptomonedas (Spot) ---\n"
+430:         for symbol in set(symbols_spot):
+431:             if not await check_symbol_available(symbol, "spot"):
+432:                 msg += f"{symbol}: ❌ No disponible en testnet\n"
+433:                 continue
+434:                 
+435:             try:
+436:                 df_1h = await asyncio.to_thread(
+437:                     self.binance_api.get_historical_data,
+438:                     symbol, interval="1h", market="spot", limit=config.SPOT_CANDLE_LIMIT
+439:                 )
+440:                 df_4h = await asyncio.to_thread(
+441:                     self.binance_api.get_historical_data,
+442:                     symbol, interval="4h", market="spot", limit=config.SPOT_CANDLE_LIMIT
+443:                 )
+444:                 
+445:                 if df_1h is not None and df_4h is not None and not df_1h.empty and not df_4h.empty:
+446:                     if len(df_1h) < config.MIN_CANDLES_EMA200 or len(df_4h) < config.MIN_CANDLES_EMA200:
+447:                         msg += f"{symbol}: Datos insuficientes para EMA200\n"
+448:                         continue
+449:                     
+450:                     result_text, result_data = kronos_small.analyze_symbol_multi(
+451:                         df_1h=df_1h, df_4h=df_4h, symbol=symbol
+452:                     )
+453:                     msg += result_text + "\n"
+454:                     
+455:                     if SIGNAL_BUY in result_text:
+456:                         buy_candidates.append(result_text)
+457:                 else:
+458:                     msg += f"{symbol}: Error, DataFrame vacío\n"
+459:             except Exception as e:
+460:                 msg += f"{symbol}: Error ({e})\n"
+461:         
+462:         # Futures (read-only)
+463:         msg += "\n--- Acciones Tokenizadas (Futures - Solo lectura) ---\n"
+464:         for symbol in set(config.FUTURES_MARKETS):
+465:             if not await check_symbol_available(symbol, "futures"):
+466:                 msg += f"{symbol}: ❌ No disponible en testnet\n"
+467:                 continue
+468:             
+469:             try:
+470:                 df_15m = await asyncio.to_thread(
+471:                     self.binance_api.get_historical_data,
+472:                     symbol, interval="15m", market="futures", limit=config.FUTURES_CANDLE_LIMIT
