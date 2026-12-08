@@ -254,4 +254,5 @@ if __name__ == "__main__":
         sys.exit(0)
     else:
         print("SOME TESTS FAILED [FAIL]")
+        teardown_test_env()
         sys.exit(1)

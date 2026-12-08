@@ -5,7 +5,7 @@ Run with: python test_security.py
 """
 
 # MUST be first import - sets up test environment before any project imports
-from test_helpers import setup_test_env
+from test_helpers import setup_test_env, teardown_test_env, teardown_test_env
 setup_test_env()
 
 import os

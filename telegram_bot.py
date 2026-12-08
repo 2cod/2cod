@@ -1,18 +1,21 @@
+#!/usr/bin/env python3
+"""
+Telegram bot for managing Binance trading via Telegram commands.
+
+This module defines the TelegramBot class which handles Telegram commands
+and interacts with the Binance API for trading operations.
+"""
+
+import asyncio
+import json
+import logging
 import os
 import sys
-import json
 import time
-import asyncio
-import logging
-import tempfile
-from typing import List, Optional, Dict, Any, Callable, Tuple
-from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:
-    from backports.zoneinfo import ZoneInfo # type: ignore
+from typing import Dict, List, Optional, Any, Tuple, Callable
+from decimal import Decimal
 
 # telegram bot library
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -619,6 +622,64 @@ class TelegramBot:
         await self._send_confirmation(update, order_id)
         
         self._audit_log_event("ORDER_INITIATED", f"side={side} symbol={symbol} qty={quantity} user={update.effective_user.id}")
+    async def _build_confirmation_message(self, order: Dict, order_id: str) -> Tuple[str, InlineKeyboardMarkup]:
+        """Build confirmation message text and keyboard for order confirmation."""
+        side_emoji = "✅" if order['side'] == "BUY" else "🔴"
+        mode = "TESTNET" if not config.BINANCE_TESTNET else "REAL"
+        
+        if order['side'] == "BUY":
+            text = (
+                f"{side_emoji} Confirmar orden {order['side']}\n"
+                f"Símbolo: {order['symbol']}\n"
+                f"Cantidad: {order['quantity']}\n"
+                f"Precio estimado: {order['current_price']} USDT\n"
+                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                f"Stop Loss: {order['stop_loss']} USDT\n"
+                f"Take Profit: {order['take_profit']} USDT\n"
+                f"Modo: {mode}\n"
+                f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s\n\n"
+                f"Usa los botones para ajustar SL/TP y confirmar."
+            )
+            
+            # BUY orders: show SL/TP buttons
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                ],
+                [
+                    InlineKeyboardButton("🔻 SL -1%", callback_data=f"sl|down|{order_id}"),
+                    InlineKeyboardButton("🔺 SL +1%", callback_data=f"sl|up|{order_id}")
+                ],
+                [
+                    InlineKeyboardButton("🔻 TP -1%", callback_data=f"tp|down|{order_id}"),
+                    InlineKeyboardButton("🔺 TP +1%", callback_data=f"tp|up|{order_id}")
+                ]
+            ]
+        else:
+            # SELL orders: only confirm/cancel
+            text = (
+                f"{side_emoji} Confirmar orden {order['side']}\n"
+                f"Símbolo: {order['symbol']}\n"
+                f"Cantidad: {order['quantity']}\n"
+                f"Precio estimado: {order['current_price']} USDT\n"
+                f"Costo estimado: {order['estimated_cost']:.2f} USDT\n"
+                f"Modo: {mode}\n"
+                f"⏱ Expira en {max(0, int(order['expires_at'] - time.time()))}s\n\n"
+                f"ℹ️ Las ventas en spot no tienen Stop Loss ni Take Profit."
+            )
+            
+            # SELL orders: only confirm/cancel
+            keyboard = [
+                [
+                    InlineKeyboardButton("✅ Confirmar", callback_data=f"confirm|{order_id}"),
+                    InlineKeyboardButton("❌ Cancelar", callback_data=f"cancel|{order_id}")
+                ]
+            ]
+        
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        return text, reply_markup
+
     async def _send_confirmation(self, update: Update, order_id: str) -> None:
         """Send confirmation message with inline buttons for SL/TP editing (BUY only)."""
         order = pending_orders.get(order_id)

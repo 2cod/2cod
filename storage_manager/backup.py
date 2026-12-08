@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from storage_manager.integrity import ManifestManager, Manifest
 from storage_manager.schema import DIRECTORY_SCHEMA, get_dir, resolve_root
+from binance_api import BinanceDataError
 
 
 class BackupManager:
@@ -101,7 +102,68 @@ class BackupManager:
             }
             with open(backup_dir / "backup_manifest.json", "w", encoding="utf-8") as f:
                 json.dump(backup_manifest, f, indent=2, sort_keys=True)
-            return backup_dir
+        return backup_dir
+
+    def _verify_manifest(self, manifest_path: Path) -> bool:
+        """
+        Verifica la integridad de un backup_manifest.json comparando
+        el hash de cada archivo listado con el almacenado en el manifiesto.
+        
+        Args:
+            manifest_path: Ruta al archivo backup_manifest.json
+            
+        Returns:
+            True si todos los archivos tienen el hash correcto, False en caso contrario.
+        """
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return False
+        
+        for file_info in manifest.get("files", []):
+            file_path = Path(manifest_path.parent) / file_info["path"]
+            if not file_path.exists():
+                return False
+            current_hash = self._compute_sha256(file_path)
+            if current_hash != file_info.get("hash"):
+                return False
+        return True
+
+    def prune_backups(self, category: str, keep: int = 5) -> Dict:
+        """
+        Elimina backups antiguos dejando los 'keep' más recientes.
+        Nunca elimina un backup con manifest corrupto.
+        
+        Args:
+            category: Categoría del DIRECTORY_SCHEMA.
+            keep: Número de backups más recientes a mantener.
+            
+        Returns:
+            Diccionario con 'deleted', 'kept', 'corrupt_skipped'.
+        """
+        backups = self.list_backups(category)
+        backups.sort(key=lambda b: b["timestamp"])
+        
+        deleted = []
+        corrupt_skipped = []
+        
+        if len(backups) > keep:
+            to_delete = backups[:-keep]
+            for backup_info in to_delete:
+                manifest_path = backup_info["path"] / "backup_manifest.json"
+                if not manifest_path.exists() or not self._verify_manifest(manifest_path):
+                    corrupt_skipped.append(str(backup_info.path))
+                    continue
+                shutil.rmtree(backup_info.path)
+                deleted.append(str(backup_info.path))
+        
+        return {
+            "deleted": deleted,
+            "kept": len(backups) - len(deleted) - len(corrupt_skipped),
+            "corrupt_skipped": corrupt_skipped,
+        }
+
         
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         backup_dir = self._get_backup_dir(category, timestamp)
