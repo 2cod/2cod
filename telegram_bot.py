@@ -11,11 +11,13 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple, Callable
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 # telegram bot library
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -522,12 +524,12 @@ class TelegramBot:
     async def _start_order_flow(self, update: Update, context: ContextTypes.DEFAULT_TYPE, side: str) -> None:
         """Start the order confirmation flow."""
         if not self.trading_enabled:
-            await self._send_message(update, "🛑 Trading desactivado. Envía /reanudar para activar.")
+            await send_message(update, "🛑 Trading desactivado. Envía /reanudar para activar.")
             self._audit_log_event("ORDER_ATTEMPT_BLOCKED", f"side={side} trading_disabled")
             return
         
         if not context.args or len(context.args) < 2:
-            await self._send_message(update, 
+            await send_message(update, 
                 f"Uso: /{('buy' if side == 'BUY' else 'sell').lower()} <SYMBOL> <CANTIDAD>\n"
                 f"Ejemplo: /{'buy' if side == 'BUY' else 'sell'} BTCUSDT 0.001"
             )
@@ -542,14 +544,14 @@ class TelegramBot:
             if quantity <= 0:
                 raise ValueError
         except ValueError:
-            await self._send_message(update, "Cantidad inválida. Debe ser un número positivo.")
+            await send_message(update, "Cantidad inválida. Debe ser un número positivo.")
             return
         
         # Check cooldown (from stop loss fills)
         if symbol in self.cooldowns:
             if time.time() < self.cooldowns[symbol]:
                 remaining = int(self.cooldowns[symbol] - time.time())
-                await self._send_message(update, 
+                await send_message(update, 
                     f"⏳ {symbol} en enfriamiento por stop loss. Intenta en {remaining}s."
                 )
                 self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "cooldown_active")
@@ -560,14 +562,14 @@ class TelegramBot:
         # Check risk limits BEFORE confirmation
         risk_check = await self._check_risk_limits(side, symbol, quantity)
         if not risk_check[0]:
-            await self._send_message(update, f"🚫 Límite de riesgo: {risk_check[1]}")
+            await send_message(update, f"🚫 Límite de riesgo: {risk_check[1]}")
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", risk_check[1])
             return
         
         # Get current price for estimation
         current_price = await asyncio.to_thread(self.binance_api.get_current_price, symbol)
         if not current_price:
-            await self._send_message(update, f"No se pudo obtener precio para {symbol}")
+            await send_message(update, f"No se pudo obtener precio para {symbol}")
             self._audit_log("ORDER_BLOCKED", symbol, side, quantity, "REJECTED", "no_price")
             return
         

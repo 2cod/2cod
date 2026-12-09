@@ -270,8 +270,8 @@ class BinanceAPI:
                     price = Decimal(str(ticker['price']))
                     total_usdt += amount * price
                 else:
-                    logger.error(f"No USDT pair for {asset}, cannot calculate total account value")
-                    raise BinanceDataError("NoPriceData", -1, f"No USDT pair for asset {asset}")
+                    logger.warning(f"No USDT pair for {asset}, skipping in total account value")
+                    continue
         
         return total_usdt
 
