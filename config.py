@@ -128,7 +128,7 @@ class RiskConfig(BaseSettings):
     max_order_usdt: float = Field(default=500.0, gt=0)
     max_open_positions: int = Field(default=3, ge=1)
     max_orders_per_day: int = Field(default=10, ge=1)
-    max_daily_loss_pct: float = Field(default=5.0, gt=0, le=100)
+    max_daily_loss_pct: float = Field(default=0.0, ge=0, le=100)
     cooldown_hours_after_stop: float = Field(default=4.0, ge=0)
     min_position_value_usdt: float = Field(default=10.0, gt=0)
     stop_limit_offset_pct: float = Field(default=0.005, gt=0, le=0.1)  # 0.5% default, max 10%
